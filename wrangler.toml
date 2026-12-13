@@ -10,19 +10,21 @@ run_worker_first = ["/api/*"]
 
 # IMPORTANT: Do NOT define [vars] here!
 # Defining [vars] in wrangler.toml locks and overwrites Cloudflare Dashboard variables on every deploy.
-# Configure all optional variables and secrets directly in:
+# Configure all secrets and optional variables directly in:
 # Cloudflare Dashboard -> Workers & Pages -> Settings -> Variables and Secrets
 #
-# Secrets (Encrypted):
-#   GEMINI_API_KEY       (Required for Gemini Live Audio TTS, STT, and Gemini Chat fallback)
-#   LLM_API_KEY          (Optional: API key for external OpenAI-compatible 9Router LLM)
+# Required Secret (Encrypted):
+#   GEMINI_API_KEY       (Single key powering Unified Gemini Live Brain+Voice, Verbatim TTS, and Persian STT)
 #
-# Variables (Plaintext, all optional — defaults are built into the worker):
-#   TTS_MODEL            (Default: "gemini-4-live" — Unlimited RPD Live API native audio)
+# Optional Live GitHub Sync (reads character.json, items.json & knowledge/*.md live every 60s without redeploy):
+#   GITHUB_REPO          (Plaintext variable: e.g. "username/repo-name")
+#   GITHUB_TOKEN         (Encrypted Secret: GitHub Fine-Grained Personal Access Token with Contents: Read — required for private repos)
+#   GITHUB_BRANCH        (Plaintext variable, default: "main")
+#
+# Optional Voice & Model Tuning (Plaintext variables — optimal Unlimited-RPD defaults are built in):
+#   LIVE_CHAT_MODEL      (Default: "gemini-2.5-flash-native-audio-preview-12-2025" — Unified Brain+Voice, Unlimited RPD, 1M TPM)
+#   TTS_MODEL            (Default: "gemini-2.5-flash-native-audio-preview-12-2025" — Verbatim TTS, Unlimited RPD, 1M TPM)
 #   TTS_VOICE_NAME       (Default: "Leda")
 #   TTS_SPEED            (Default: "1.03")
-#   TTS_DIRECTOR_PROMPT  (Optional custom Persian voice direction)
-#   LLM_BASE_URL         (Default: "http://16.192.220.89:20128/v1" — HTTPS domain recommended on Cloudflare)
-#   LLM_MODEL            (Default: "b2-reader-combo")
-#   GEMINI_CHAT_MODEL    (Default: "gemini-4-hydrogen")
+#   TTS_DIRECTOR_PROMPT  (Optional custom Persian voice style direction)
 #   STT_MODEL            (Default: "gemini-3.5-flash-lite")

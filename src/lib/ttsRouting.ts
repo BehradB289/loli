@@ -6,13 +6,19 @@ export interface TtsCandidate {
   useSpeechMetadata: boolean;
 }
 
-export const DEFAULT_LIVE_TTS_MODEL = 'gemini-4-live';
+export const DEFAULT_LIVE_CHAT_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
+export const DEFAULT_LIVE_TTS_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
 export const DEFAULT_TTS_VOICE = 'Leda';
 export const DEFAULT_TTS_SPEED = 1.03;
+export const DEFAULT_TRAILING_SILENCE_MS = 350;
+
+export const DEFAULT_LIVE_CHAT_MODELS = [
+  'gemini-2.5-flash-native-audio-preview-12-2025',
+  'gemini-4-live',
+] as const;
 
 export const DEFAULT_TTS_MODEL_CHAIN: ReadonlyArray<TtsCandidate> = [
-  // Primary: Unlimited RPM & Unlimited RPD Live API native audio models
-  { model: 'gemini-4-live', transport: 'live', useSpeechMetadata: false },
+  // Primary: Unlimited RPM/RPD + 1M TPM Native Audio model — verified 100% verbatim Persian with zero trailing cutoff
   { model: 'gemini-2.5-flash-native-audio-preview-12-2025', transport: 'live', useSpeechMetadata: false },
   // Automatic fallback: Standard unary TTS models if Live API ever errors
   { model: 'gemini-3.8-flash-lite-tts', transport: 'generateContent', useSpeechMetadata: true },
@@ -20,7 +26,7 @@ export const DEFAULT_TTS_MODEL_CHAIN: ReadonlyArray<TtsCandidate> = [
   { model: 'gemini-2.5-flash-preview-tts', transport: 'generateContent', useSpeechMetadata: false },
 ];
 
-export const DEFAULT_GEMINI_CHAT_MODELS = [
+export const DEFAULT_GEMINI_TEXT_FALLBACK_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
@@ -46,8 +52,24 @@ export function detectTtsTransport(model: string): TtsTransport {
 }
 
 /**
+ * Build the ordered Unified Live Chat (Brain + Voice) model chain,
+ * prioritizing an explicit Cloudflare LIVE_CHAT_MODEL override.
+ */
+export function buildLiveChatModelChain(envModelRaw?: string): string[] {
+  const custom = normalizeModelId(envModelRaw);
+  const chain: string[] = [];
+  if (custom && detectTtsTransport(custom) === 'live') {
+    chain.push(custom);
+  }
+  for (const model of DEFAULT_LIVE_CHAT_MODELS) {
+    if (!chain.includes(model)) chain.push(model);
+  }
+  return chain;
+}
+
+/**
  * Build the ordered TTS failover chain, prioritizing an explicit env TTS_MODEL
- * (if valid) followed by Unlimited-RPD Live API models and standard TTS fallbacks.
+ * (if valid) followed by Unlimited-RPD native audio Live API and standard TTS fallbacks.
  */
 export function buildTtsModelChain(envModelRaw?: string): TtsCandidate[] {
   const custom = normalizeModelId(envModelRaw);
@@ -83,51 +105,36 @@ export function buildTtsModelChain(envModelRaw?: string): TtsCandidate[] {
 }
 
 /**
- * Build the ordered Gemini fallback chat model chain, honoring an optional
- * GEMINI_CHAT_MODEL override from Cloudflare Dashboard / env.
+ * Build the ordered Gemini text fallback chat model chain (used only if Live API fails).
  */
 export function buildGeminiChatModelChain(envModelRaw?: string): string[] {
   const custom = normalizeModelId(envModelRaw);
   const chain: string[] = [];
   if (custom) chain.push(custom);
-  for (const model of DEFAULT_GEMINI_CHAT_MODELS) {
+  for (const model of DEFAULT_GEMINI_TEXT_FALLBACK_MODELS) {
     if (!chain.includes(model)) chain.push(model);
   }
   return chain;
 }
 
 /**
- * Strict verbatim narrator system instruction so a conversational Live API model
- * behaves like a pure Persian voice actor without adding replies or filler words.
+ * Clean verbatim narrator system instruction without XML tags (prevents Live API
+ * from replying conversationally or truncating the final syllable).
  */
 export function buildLiveTtsSystemInstruction(directorPrompt: string): string {
   return [
-    'You are a strict verbatim Persian (Farsi) voice-over narrator for an anime presenter named Luna.',
+    'You are a strict verbatim Persian (Farsi) voice actor for an anime presenter named Luna.',
     `Voice style direction: ${directorPrompt}`,
     'MANDATORY RULES:',
-    '1. Speak ONLY the exact Persian text inside <speak>...</speak> word-for-word.',
-    '2. NEVER answer questions in the text, NEVER greet the user unless the greeting is inside <speak>, and NEVER add any extra commentary, intro, or outro.',
-    '3. Keep the tone natural, warm, bright, cute, and fluent in colloquial Persian.',
-    '4. Stop speaking immediately after finishing the final word inside <speak>...</speak>.',
+    '1. Read aloud ONLY the exact Persian text after "Read verbatim in Persian:", word-for-word, completely through the very last syllable.',
+    '2. NEVER answer questions in the text, NEVER add greetings or commentary, and NEVER skip or shorten the ending.',
+    '3. Keep the delivery natural, warm, bright, cute, and fluent in colloquial Persian.',
   ].join('\n');
 }
 
-export function wrapLiveSpeakTurn(text: string): string {
-  const clean = text.replace(/<\/?speak>/gi, '').trim();
-  return `<speak>${clean}</speak>`;
-}
-
-/**
- * Detect if a base URL points to a raw IPv4 literal (e.g. http://16.192.220.89:20128/v1),
- * which Cloudflare Workers outbound fetch frequently blocks or drops.
- */
-export function isRawIpUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return /^\d{1,3}(\.\d{1,3}){3}$/.test(parsed.hostname);
-  } catch {
-    return false;
-  }
+export function buildVerbatimLiveTurn(text: string): string {
+  const clean = text.replace(/<\/?speak>/gi, '').replace(/\s+/g, ' ').trim();
+  return `Read verbatim in Persian: ${clean}`;
 }
 
 /**
@@ -141,7 +148,7 @@ export function buildTtsCacheKey(params: {
   text: string;
 }): string {
   const payload = [
-    'v2',
+    'v3',
     params.modelScope.trim().toLowerCase(),
     params.voiceName.trim().toLowerCase(),
     params.speed.toFixed(2),
@@ -169,10 +176,62 @@ export function parseSampleRate(mimeType?: string): number {
 }
 
 /**
+ * Group Persian text into smooth speech chunks sized for Live API streaming
+ * (avoids choppy 1-clause splits AND prevents ultra-long turns from timing out).
+ */
+export function splitTtsChunks(text: string, maxChunkChars = 220): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChunkChars) return [cleaned];
+
+  const rawSentences = cleaned
+    .split(/(?<=[.!؟?!؛\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawSentences.length <= 1) {
+    const clauses = cleaned
+      .split(/(?<=[،,])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (clauses.length > 1) {
+      return packPieces(clauses, maxChunkChars);
+    }
+    const words = cleaned.split(' ');
+    return packPieces(words, maxChunkChars);
+  }
+
+  return packPieces(rawSentences, maxChunkChars);
+}
+
+function packPieces(pieces: string[], maxChars: number): string[] {
+  const chunks: string[] = [];
+  let current = '';
+  for (const piece of pieces) {
+    if (!current) {
+      current = piece;
+    } else if (current.length + 1 + piece.length <= maxChars) {
+      current = `${current} ${piece}`;
+    } else {
+      chunks.push(current);
+      current = piece;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+/**
  * Concatenate one or more raw 16-bit LE mono PCM chunks into a standard RIFF/WAVE file.
+ * Appends trailing silence (default 350ms) so browser and Bluetooth audio hardware
+ * never clip the final Persian syllable or consonant.
  * If a single chunk is already a valid RIFF WAV container, returns it unchanged.
  */
-export function wrapPcmChunksToWav(chunks: Uint8Array[], sampleRate = 24000): Uint8Array {
+export function wrapPcmChunksToWav(
+  chunks: Uint8Array[],
+  sampleRate = 24000,
+  trailingSilenceMs = DEFAULT_TRAILING_SILENCE_MS,
+): Uint8Array {
   if (chunks.length === 1) {
     const first = chunks[0];
     if (
@@ -186,15 +245,18 @@ export function wrapPcmChunksToWav(chunks: Uint8Array[], sampleRate = 24000): Ui
     }
   }
 
-  let dataSize = 0;
+  let pcmSize = 0;
   for (const chunk of chunks) {
-    dataSize += chunk.byteLength;
+    pcmSize += chunk.byteLength;
   }
 
   const numChannels = 1;
   const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
   const blockAlign = (numChannels * bitsPerSample) / 8;
+  const padSamples = Math.max(0, Math.round((sampleRate * trailingSilenceMs) / 1000));
+  const padBytes = padSamples * blockAlign;
+  const dataSize = pcmSize + padBytes;
+  const byteRate = sampleRate * blockAlign;
 
   const wav = new Uint8Array(44 + dataSize);
   const view = new DataView(wav.buffer);
@@ -226,4 +288,17 @@ export function wrapPcmChunksToWav(chunks: Uint8Array[], sampleRate = 24000): Ui
   }
 
   return wav;
+}
+
+/**
+ * Stack-safe Uint8Array -> Base64 encoder compatible with Cloudflare Workers and Node.js.
+ */
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
 }

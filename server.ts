@@ -20,27 +20,30 @@ import {
 } from './src/lib/persianText.ts';
 import {
   buildGeminiChatModelChain,
+  buildLiveChatModelChain,
   buildLiveTtsSystemInstruction,
   buildTtsCacheKey,
   buildTtsModelChain,
+  buildVerbatimLiveTurn,
+  DEFAULT_LIVE_CHAT_MODEL,
   DEFAULT_LIVE_TTS_MODEL,
+  DEFAULT_TRAILING_SILENCE_MS,
   DEFAULT_TTS_SPEED,
   DEFAULT_TTS_VOICE,
-  isRawIpUrl,
   parseSampleRate,
-  wrapLiveSpeakTurn,
+  uint8ArrayToBase64,
   wrapPcmChunksToWav,
 } from './src/lib/ttsRouting.ts';
+import { parseGithubRepoSlug, sanitizeGithubBranch } from './src/lib/githubSync.ts';
+import { loadPresenterContent } from './functions/lib/githubKnowledge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DIST_DIR = path.join(__dirname, 'dist');
 
-const DEFAULT_LLM_BASE_URL = 'http://16.192.220.89:20128/v1';
-const DEFAULT_LLM_MODEL = 'b2-reader-combo';
-const CHOSEN_VOICE = 'Leda';
-const CHOSEN_SPEED = 1.03;
+const CHOSEN_VOICE = DEFAULT_TTS_VOICE;
+const CHOSEN_SPEED = DEFAULT_TTS_SPEED;
 const DIRECTOR_PROMPT =
   'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
 const BASE_CONTEXT_HINTS =
@@ -55,15 +58,13 @@ const ai = process.env.GEMINI_API_KEY
     })
   : null;
 
-const ttsAi = process.env.GEMINI_API_KEY
+const liveAi = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
       apiVersion: 'v1beta',
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     })
   : null;
-
-const liveAi = ttsAi;
 
 const MAX_TTS_CACHE_ENTRIES = 120;
 const ttsMemoryCache = new Map<
@@ -90,6 +91,158 @@ function setCachedTts(
   ttsMemoryCache.set(key, entry);
 }
 
+async function requestLiveBrainVoiceNode(params: {
+  model: string;
+  systemInstruction: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  userMessage: string;
+  voiceName: string;
+}): Promise<{ reply: string; wavBytes: Uint8Array } | null> {
+  if (!liveAi) return null;
+
+  return new Promise<{ reply: string; wavBytes: Uint8Array } | null>((resolve) => {
+    const pcmChunks: Uint8Array[] = [];
+    const transcriptParts: string[] = [];
+    let sampleRate = 24000;
+    let settled = false;
+    let turnCompletedAt = 0;
+    let sessionRef: { close: () => void } | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    let postTurnTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearAllTimers = () => {
+      clearTimeout(hardTimeoutId);
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      if (drainTimer !== null) clearTimeout(drainTimer);
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+    };
+
+    const finalize = () => {
+      if (pcmChunks.length > 0) {
+        const reply = sanitizeForTTS(transcriptParts.join(''));
+        finish({
+          reply,
+          wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate, DEFAULT_TRAILING_SILENCE_MS),
+        });
+      } else {
+        finish(null);
+      }
+    };
+
+    const finish = (val: { reply: string; wavBytes: Uint8Array } | null) => {
+      if (settled) return;
+      settled = true;
+      clearAllTimers();
+      try {
+        sessionRef?.close();
+      } catch {
+        // Ignore close errors
+      }
+      resolve(val);
+    };
+
+    const bumpIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(finalize, 6500);
+    };
+
+    const schedulePostTurnFinish = (delayMs: number) => {
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+      const elapsed = turnCompletedAt ? Date.now() - turnCompletedAt : 0;
+      const clamped = Math.max(40, Math.min(delayMs, 1100 - elapsed));
+      postTurnTimer = setTimeout(finalize, clamped);
+    };
+
+    const hardTimeoutId = setTimeout(finalize, 40000);
+
+    liveAi.live
+      .connect({
+        model: params.model,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: params.voiceName },
+            },
+          },
+          outputAudioTranscription: {},
+          systemInstruction: params.systemInstruction,
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            let gotFresh = false;
+            const transcriptChunk = message.serverContent?.outputTranscription?.text;
+            if (transcriptChunk) {
+              transcriptParts.push(transcriptChunk);
+              gotFresh = true;
+            }
+
+            const parts = message.serverContent?.modelTurn?.parts ?? [];
+            for (const part of parts) {
+              if (part.inlineData?.data) {
+                if (part.inlineData.mimeType) {
+                  sampleRate = parseSampleRate(part.inlineData.mimeType);
+                }
+                const raw = Buffer.from(part.inlineData.data, 'base64');
+                pcmChunks.push(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+                gotFresh = true;
+              }
+            }
+
+            if (gotFresh) {
+              bumpIdleTimer();
+              if (turnCompletedAt > 0) {
+                schedulePostTurnFinish(200);
+              }
+            }
+
+            if (message.serverContent?.turnComplete) {
+              if (drainTimer !== null) {
+                clearTimeout(drainTimer);
+                drainTimer = null;
+              }
+              if (!turnCompletedAt) turnCompletedAt = Date.now();
+              schedulePostTurnFinish(500);
+              return;
+            }
+
+            if (message.serverContent?.generationComplete && pcmChunks.length > 0 && drainTimer === null && !turnCompletedAt) {
+              drainTimer = setTimeout(finalize, 2200);
+            }
+          },
+          onerror: finalize,
+          onclose: finalize,
+        },
+      })
+      .then((session) => {
+        sessionRef = session;
+        if (settled) {
+          session.close();
+          return;
+        }
+        bumpIdleTimer();
+        const turns = [
+          ...params.history.map((turn) => ({
+            role: turn.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: turn.content }],
+          })),
+          {
+            role: 'user',
+            parts: [{ text: params.userMessage }],
+          },
+        ];
+        session.sendClientContent({
+          turns,
+          turnComplete: true,
+        });
+      })
+      .catch(() => {
+        finish(null);
+      });
+  });
+}
+
 async function requestLiveTtsNode(
   model: string,
   text: string,
@@ -102,12 +255,31 @@ async function requestLiveTtsNode(
     const pcmChunks: Uint8Array[] = [];
     let sampleRate = 24000;
     let settled = false;
+    let turnCompletedAt = 0;
     let sessionRef: { close: () => void } | null = null;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    let postTurnTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearAllTimers = () => {
+      clearTimeout(hardTimeoutId);
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      if (drainTimer !== null) clearTimeout(drainTimer);
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+    };
+
+    const finalize = () => {
+      if (pcmChunks.length > 0) {
+        finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate, DEFAULT_TRAILING_SILENCE_MS)));
+      } else {
+        finish(null);
+      }
+    };
 
     const finish = (buf: Buffer | null) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutId);
+      clearAllTimers();
       try {
         sessionRef?.close();
       } catch {
@@ -116,13 +288,19 @@ async function requestLiveTtsNode(
       resolve(buf);
     };
 
-    const timeoutId = setTimeout(() => {
-      if (pcmChunks.length > 0) {
-        finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
-      } else {
-        finish(null);
-      }
-    }, 15000);
+    const bumpIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(finalize, 6500);
+    };
+
+    const schedulePostTurnFinish = (delayMs: number) => {
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+      const elapsed = turnCompletedAt ? Date.now() - turnCompletedAt : 0;
+      const clamped = Math.max(40, Math.min(delayMs, 950 - elapsed));
+      postTurnTimer = setTimeout(finalize, clamped);
+    };
+
+    const hardTimeoutId = setTimeout(finalize, 28000);
 
     liveAi.live
       .connect({
@@ -138,6 +316,7 @@ async function requestLiveTtsNode(
         },
         callbacks: {
           onmessage: (message: LiveServerMessage) => {
+            let gotAudio = false;
             const parts = message.serverContent?.modelTurn?.parts ?? [];
             for (const part of parts) {
               if (part.inlineData?.data) {
@@ -146,34 +325,33 @@ async function requestLiveTtsNode(
                 }
                 const raw = Buffer.from(part.inlineData.data, 'base64');
                 pcmChunks.push(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+                gotAudio = true;
               }
             }
 
-            if (
-              message.serverContent?.turnComplete ||
-              (message.serverContent?.generationComplete && pcmChunks.length > 0)
-            ) {
-              if (pcmChunks.length > 0) {
-                finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
-              } else {
-                finish(null);
+            if (gotAudio) {
+              bumpIdleTimer();
+              if (turnCompletedAt > 0) {
+                schedulePostTurnFinish(200);
               }
             }
-          },
-          onerror: () => {
-            if (pcmChunks.length > 0) {
-              finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
-            } else {
-              finish(null);
+
+            if (message.serverContent?.turnComplete) {
+              if (drainTimer !== null) {
+                clearTimeout(drainTimer);
+                drainTimer = null;
+              }
+              if (!turnCompletedAt) turnCompletedAt = Date.now();
+              schedulePostTurnFinish(350);
+              return;
+            }
+
+            if (message.serverContent?.generationComplete && pcmChunks.length > 0 && drainTimer === null && !turnCompletedAt) {
+              drainTimer = setTimeout(finalize, 2200);
             }
           },
-          onclose: () => {
-            if (pcmChunks.length > 0) {
-              finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
-            } else {
-              finish(null);
-            }
-          },
+          onerror: finalize,
+          onclose: finalize,
         },
       })
       .then((session) => {
@@ -182,8 +360,9 @@ async function requestLiveTtsNode(
           session.close();
           return;
         }
+        bumpIdleTimer();
         session.sendClientContent({
-          turns: [{ role: 'user', parts: [{ text: wrapLiveSpeakTurn(text) }] }],
+          turns: [{ role: 'user', parts: [{ text: buildVerbatimLiveTurn(text) }] }],
           turnComplete: true,
         });
       })
@@ -209,50 +388,83 @@ async function readPublicJson<T>(filename: string, fallback: T): Promise<T> {
   }
 }
 
+async function loadNodeContent() {
+  const [staticChar, staticItems, staticKnowledge] = await Promise.all([
+    readPublicJson<Partial<CharacterConfig>>('character.json', {}),
+    readPublicJson<ShowcaseItem[]>('items.json', []),
+    readPublicJson<KnowledgeIndex>('knowledge-index.json', {
+      generatedAt: '',
+      totalDocuments: 0,
+      totalChunks: 0,
+      chunks: [],
+    }),
+  ]);
+
+  return loadPresenterContent(
+    {
+      GITHUB_REPO: process.env.GITHUB_REPO,
+      GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+      GITHUB_BRANCH: process.env.GITHUB_BRANCH,
+    },
+    {
+      character: staticChar,
+      items: staticItems,
+      knowledgeIndex: staticKnowledge,
+    },
+  );
+}
+
 function ensureWavBuffer(rawBuffer: Buffer, mimeType?: string): Buffer {
   const bytes = new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
-  return Buffer.from(wrapPcmChunksToWav([bytes], parseSampleRate(mimeType)));
+  return Buffer.from(wrapPcmChunksToWav([bytes], parseSampleRate(mimeType), DEFAULT_TRAILING_SILENCE_MS));
 }
 
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/api/content', async (_req, res) => {
+    const content = await loadNodeContent();
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    res.json({
+      character: content.character,
+      items: content.items,
+      source: content.source,
+      fetchedAt: content.fetchedAt,
+    });
+  });
+
   app.get('/api/health', async (_req, res) => {
-    const [knowledgeIndex, items] = await Promise.all([
-      readPublicJson<KnowledgeIndex>('knowledge-index.json', {
-        generatedAt: '',
-        totalDocuments: 0,
-        totalChunks: 0,
-        chunks: [],
-      }),
-      readPublicJson<ShowcaseItem[]>('items.json', []),
-    ]);
-    const llmBaseUrl = (process.env.LLM_BASE_URL || DEFAULT_LLM_BASE_URL).replace(/\/$/, '');
+    const content = await loadNodeContent();
+    const liveChatChain = buildLiveChatModelChain(process.env.LIVE_CHAT_MODEL);
     const ttsChain = buildTtsModelChain(process.env.TTS_MODEL);
-    const geminiChatChain = buildGeminiChatModelChain(process.env.GEMINI_CHAT_MODEL);
+    const parsedRepo = parseGithubRepoSlug(process.env.GITHUB_REPO);
+
     res.json({
       ok: true,
-      hasLlmKey: Boolean(process.env.LLM_API_KEY?.trim() && process.env.LLM_API_KEY.trim() !== 'YOUR_LLM_API_KEY'),
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
       hasAssets: true,
+      githubSync: {
+        enabled: Boolean(parsedRepo),
+        repo: parsedRepo?.slug || null,
+        branch: parsedRepo ? sanitizeGithubBranch(process.env.GITHUB_BRANCH) : null,
+        hasGithubToken: Boolean(process.env.GITHUB_TOKEN?.trim()),
+        activeSource: content.source,
+      },
       activeConfig: {
-        llmBaseUrl,
-        isRawIpLlmUrl: isRawIpUrl(llmBaseUrl),
-        llmModel: process.env.LLM_MODEL?.trim() || DEFAULT_LLM_MODEL,
-        geminiChatModel: geminiChatChain[0],
+        liveChatModel: liveChatChain[0] || DEFAULT_LIVE_CHAT_MODEL,
         ttsModel: ttsChain[0]?.model || DEFAULT_LIVE_TTS_MODEL,
         ttsTransport: ttsChain[0]?.transport || 'live',
         ttsVoiceName: process.env.TTS_VOICE_NAME?.trim() || DEFAULT_TTS_VOICE,
         ttsSpeed: process.env.TTS_SPEED?.trim() || String(DEFAULT_TTS_SPEED),
         sttModel: process.env.STT_MODEL?.trim() || 'gemini-3.5-flash-lite',
       },
-      knowledgeChunks: knowledgeIndex.totalChunks || knowledgeIndex.chunks?.length || 0,
-      itemsCount: items.length,
+      knowledgeChunks: content.knowledgeIndex.totalChunks || content.knowledgeIndex.chunks?.length || 0,
+      itemsCount: content.items.length,
     });
   });
 
-  // POST /api/chat — External 9Router LLM + Build-Time RAG + Gemini fallback
+  // POST /api/chat — Unified Gemini Live Brain + Voice + GitHub Knowledge Sync
   app.post('/api/chat', async (req, res) => {
     const body = (req.body || {}) as ChatRequestBody;
     const rawMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
@@ -261,16 +473,8 @@ async function createServer() {
       return;
     }
 
-    const [character, items, knowledgeIndex] = await Promise.all([
-      readPublicJson<Partial<CharacterConfig>>('character.json', {}),
-      readPublicJson<ShowcaseItem[]>('items.json', []),
-      readPublicJson<KnowledgeIndex>('knowledge-index.json', {
-        generatedAt: '',
-        totalDocuments: 0,
-        totalChunks: 0,
-        chunks: [],
-      }),
-    ]);
+    const content = await loadNodeContent();
+    const { character, items, knowledgeIndex } = content;
 
     const activeItem =
       items.find((i) => i.id === body.activeItemId) ||
@@ -301,18 +505,45 @@ async function createServer() {
       character.noKnowledgeReply ||
       'توی اطلاعات فعلی من مورد دقیقی درباره این سؤال ثبت نشده، اما می‌تونم بخش‌های ویترین رو کامل برات توضیح بدم.';
 
-    const systemPrompt = [
+    const basePersona =
       character.systemPrompt ||
-        'تو «لونا» هستی؛ مجری و راهنمای هوشمند سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و بدون ایموجی یا علامت مارک‌داون پاسخ بده.',
+      'تو «لونا» هستی؛ مجری و راهنمای هوشمند سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
+
+    const directorPrompt =
+      process.env.TTS_DIRECTOR_PROMPT?.trim() ||
+      character.voiceDirectorPrompt ||
+      DIRECTOR_PROMPT;
+
+    const liveSystemInstruction = [
+      basePersona,
       '',
-      'آیتم‌های فعلی ویترین:',
+      `Voice style direction: ${directorPrompt}`,
+      '',
+      'آیتم‌ها و پروژه‌های فعلی ویترین:',
       showcaseSummary || 'موردی ثبت نشده است.',
       activeItem ? `\nبخش فعال فعلی در صفحه: ${activeItem.title}` : '',
       '',
-      '[اطلاعات مرجع]',
+      '[اطلاعات مرجع از پایگاه دانش گیت‌هاب]',
       referenceBlock,
       '',
-      `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن نه در [اطلاعات مرجع] و نه در لیست ویترین بود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
+      `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن نه در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] و نه در لیست ویترین بود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
+      '',
+      'قوانین گفتار زنده:',
+      '- فقط به زبان فارسی محاوره‌ای، گرم، صمیمی و خیلی کوتاه (حداکثر ۲ جمله و کمتر از ۳۵ کلمه) صحبت کن.',
+      '- هیچ کلمه انگلیسی اضافه، مارک‌داون، ایموجی یا JSON نگو؛ فقط پاسخ طبیعی و کامل خودت را تا آخرین کلمه بگو.',
+    ].join('\n');
+
+    const textFallbackSystemPrompt = [
+      basePersona,
+      '',
+      'آیتم‌ها و پروژه‌های فعلی ویترین:',
+      showcaseSummary || 'موردی ثبت نشده است.',
+      activeItem ? `\nبخش فعال فعلی در صفحه: ${activeItem.title}` : '',
+      '',
+      '[اطلاعات مرجع از پایگاه دانش گیت‌هاب]',
+      referenceBlock,
+      '',
+      `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن نه در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] و نه در لیست ویترین بود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
       '',
       'خروجی خود را حتماً فقط به صورت یک آبجکت JSON معتبر برگردان با ساختار دقیق زیر (بدون هیچ متن اضافه‌ای بیرون از JSON):',
       '{"reply":"پاسخ کوتاه و روان فارسی (حداکثر ۲ تا ۳ جمله، بدون مارک‌داون و ایموجی)","suggestions":["سؤال پیگیری کوتاه اول به فارسی","سؤال پیگیری کوتاه دوم به فارسی"]}',
@@ -329,56 +560,49 @@ async function createServer() {
           .slice(-6)
       : [];
 
-    const llmBaseUrl = (process.env.LLM_BASE_URL || DEFAULT_LLM_BASE_URL).replace(/\/$/, '');
-    const llmApiKey = process.env.LLM_API_KEY?.trim();
-    const llmModel = process.env.LLM_MODEL || DEFAULT_LLM_MODEL;
+    const voiceName = process.env.TTS_VOICE_NAME?.trim() || character.voiceName || CHOSEN_VOICE;
+    const envSpeed = Number(process.env.TTS_SPEED);
+    const speed =
+      (Number.isFinite(envSpeed) && envSpeed > 0.5 && envSpeed < 2.0 ? envSpeed : null) ||
+      Number(character.speakingRate ?? CHOSEN_SPEED) ||
+      CHOSEN_SPEED;
 
-    // 1. External 9Router if configured
-    if (llmApiKey && llmApiKey !== 'YOUR_LLM_API_KEY') {
-      try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 18000);
-        const upstream = await fetch(`${llmBaseUrl}/chat/completions`, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${llmApiKey}`,
-          },
-          body: JSON.stringify({
-            model: llmModel,
-            temperature: character.temperature ?? 0.45,
-            max_tokens: character.maxTokens ?? 320,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              ...safeHistory,
-              { role: 'user', content: rawMessage },
-            ],
-          }),
-        });
-        clearTimeout(timer);
+    const audioDsp = {
+      speed,
+      warmthDb: character.audioDsp?.warmthDb ?? 0.5,
+      clarityDb: character.audioDsp?.clarityGainDb ?? 1.5,
+      airDb: character.audioDsp?.airDb ?? 2.5,
+    };
 
-        if (upstream.ok) {
-          const data = (await upstream.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const content = data.choices?.[0]?.message?.content || '';
-          const structured = parseStructuredChatReply(content, items, activeItem?.id);
-          if (structured.reply) {
-            res.json({
-              reply: structured.reply,
-              suggestions: structured.suggestions,
-              sources,
-            });
-            return;
-          }
+    // 1. Primary: Unified Gemini Live Brain + Voice (Unlimited RPM/RPD)
+    if (liveAi) {
+      for (const model of buildLiveChatModelChain(process.env.LIVE_CHAT_MODEL)) {
+        const liveRes = await requestLiveBrainVoiceNode({
+          model,
+          systemInstruction: liveSystemInstruction,
+          history: safeHistory,
+          userMessage: rawMessage,
+          voiceName,
+        }).catch(() => null);
+
+        if (liveRes && liveRes.reply && liveRes.wavBytes.byteLength > 44) {
+          res.setHeader('X-Chat-Provider', model);
+          res.setHeader('X-Knowledge-Source', content.source);
+          res.json({
+            reply: liveRes.reply,
+            audioBase64: uint8ArrayToBase64(liveRes.wavBytes),
+            audioDsp,
+            suggestions: buildFallbackSuggestions(items, activeItem?.id),
+            sources,
+            provider: model,
+            knowledgeSource: content.source,
+          });
+          return;
         }
-      } catch {
-        // Fall through to Gemini SDK fallback
       }
     }
 
-    // 2. Server-Side Gemini SDK fallback cascade
+    // 2. Fallback: Gemini Text Generation
     if (ai) {
       const contents = [
         ...safeHistory.map((turn) => ({
@@ -394,7 +618,7 @@ async function createServer() {
             model,
             contents,
             config: {
-              systemInstruction: systemPrompt,
+              systemInstruction: textFallbackSystemPrompt,
               responseMimeType: 'application/json',
             },
           });
@@ -403,11 +627,13 @@ async function createServer() {
           const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
           if (structured.reply) {
             res.setHeader('X-Chat-Provider', model);
+            res.setHeader('X-Knowledge-Source', content.source);
             res.json({
               reply: structured.reply,
               suggestions: structured.suggestions,
               sources,
               provider: model,
+              knowledgeSource: content.source,
             });
             return;
           }
@@ -424,12 +650,13 @@ async function createServer() {
       ),
       suggestions: buildFallbackSuggestions(items, activeItem?.id),
       sources,
+      knowledgeSource: content.source,
     });
   });
 
-  // POST /api/tts — Unlimited-RPD Gemini Live API Native Audio + LRU Cache + Standard TTS Fallback
+  // POST /api/tts — Zero-Cutoff Unlimited-RPD Native Audio Verbatim TTS + LRU Cache
   app.post('/api/tts', async (req, res) => {
-    if (!ttsAi) {
+    if (!liveAi) {
       res.status(503).json({
         error: 'کلید GEMINI_API_KEY در تنظیمات سرور وارد نشده است.',
         missingKey: true,
@@ -493,7 +720,7 @@ async function createServer() {
     }
 
     const tryUnaryModel = async (model: string, useMetadata: boolean): Promise<Buffer | null> => {
-      const response = await ttsAi.models.generateContent({
+      const response = await liveAi.models.generateContent({
         model,
         contents: [
           {
@@ -588,8 +815,8 @@ async function createServer() {
     const primaryModel = allowedModels.includes(reqModel) ? reqModel : 'gemini-3.5-flash-lite';
     const asrInstruction = String(req.body?.asrInstruction || '').trim() || DEFAULT_ASR_INSTRUCTION;
     const userHints = String(req.body?.contextHints || '').trim();
-    const items = await readPublicJson<ShowcaseItem[]>('items.json', []);
-    const itemHints = items.map((i) => i.title).filter(Boolean).join('، ');
+    const content = await loadNodeContent();
+    const itemHints = content.items.map((i) => i.title).filter(Boolean).join('، ');
     const fullPrompt = `${asrInstruction}\nVocabulary hints (use only if actually spoken): ${[BASE_CONTEXT_HINTS, userHints, itemHints].filter(Boolean).join('، ')}`;
 
     const mimeType = (file.mimetype || 'audio/webm').split(';')[0];

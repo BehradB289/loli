@@ -73,6 +73,19 @@ const DEFAULT_ITEMS: ShowcaseItem[] = [
   },
 ];
 
+function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer | null {
+  try {
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes.buffer;
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
@@ -94,6 +107,7 @@ export default function App() {
   const [actionCommand, setActionCommand] = useState<ActionCommand | null>(null);
   const [activeAction, setActiveAction] = useState<AvatarAction | null>(null);
   const actionHighlightTimerRef = useRef<number | null>(null);
+
   const [isAutonomousMode, setIsAutonomousMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -159,10 +173,29 @@ export default function App() {
   const lipSync = useLipSync(isMuted);
   const speech = useSpeechQueue(lipSync, character);
 
-  // Load editable public/character.json and public/items.json
+  // Load character & showcase items from /api/content (live GitHub sync if enabled, or bundled static assets)
   useEffect(() => {
     let active = true;
     async function loadConfigs() {
+      try {
+        const contentRes = await fetch('/api/content', { cache: 'no-cache' });
+        if (active && contentRes.ok) {
+          const data = (await contentRes.json()) as {
+            character?: Partial<CharacterConfig>;
+            items?: ShowcaseItem[];
+          };
+          if (data.character) {
+            setCharacter({ ...DEFAULT_CHARACTER, ...data.character });
+          }
+          if (Array.isArray(data.items) && data.items.length > 0) {
+            setItems(data.items);
+          }
+          return;
+        }
+      } catch {
+        // Fall through to static JSON files
+      }
+
       try {
         const [charRes, itemsRes] = await Promise.all([
           fetch('/character.json', { cache: 'no-cache' }),
@@ -242,7 +275,6 @@ export default function App() {
       const trimmed = message.trim();
       if (!trimmed) return false;
 
-      // If user naturally asks Luna in Persian to dance/walk/jump/bow/catpose/wave/spin/stretch, perform it too!
       const requestedAction = detectPersianActionIntent(trimmed);
       if (requestedAction) {
         setActionCommand((prev) => ({ action: requestedAction, token: (prev?.token ?? 0) + 1 }));
@@ -285,6 +317,14 @@ export default function App() {
         ]);
         setSuggestions(Array.isArray(data.suggestions) ? data.suggestions.slice(0, 2) : []);
         setIsThinking(false);
+
+        // Unified Gemini Live Brain+Voice path: play inline WAV directly with 0 extra TTS latency
+        if (data.audioBase64) {
+          const wavBuffer = decodeBase64ToArrayBuffer(data.audioBase64);
+          if (wavBuffer && wavBuffer.byteLength > 44) {
+            return await speech.speakAudioBuffer(reply, wavBuffer, data.audioDsp);
+          }
+        }
 
         return await speech.speak(reply);
       } catch {
@@ -382,7 +422,6 @@ export default function App() {
 
       if (!completed || !autoTourActiveRef.current) break;
 
-      // Brief natural breath pause before advancing to the next showcase section
       await new Promise<void>((resolve) => window.setTimeout(resolve, 650));
     }
 
@@ -495,7 +534,7 @@ export default function App() {
         }}
       />
 
-      {/* Clean Persian Glass Status Badge when avatar.vrm is not yet in public/ (Anti-Fake Guardrail) */}
+      {/* Clean Persian Glass Status Badge when avatar.vrm is not yet in public/ */}
       <AnimatePresence>
         {avatarStatus === 'missing' && (
           <motion.div

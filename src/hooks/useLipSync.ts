@@ -316,7 +316,7 @@ export function useLipSync(initialMuted = false) {
             };
 
             cancelPendingSpeechRef.current = finish;
-            const safetyTimer = window.setTimeout(finish, Math.round(durationSec * 1000) + 950);
+            const safetyTimer = window.setTimeout(finish, Math.round(durationSec * 1000) + 4500);
             source.onended = finish;
 
             try {
@@ -373,17 +373,21 @@ export function useLipSync(initialMuted = false) {
 
           audio.onloadedmetadata = () => {
             if (Number.isFinite(audio.duration) && audio.duration > 0) {
-              playbackDurationRef.current = audio.duration / audio.playbackRate;
+              const realDurationSec = audio.duration / audio.playbackRate;
+              playbackDurationRef.current = realDurationSec;
+              window.clearTimeout(timerId);
+              timerId = window.setTimeout(finish, Math.round(realDurationSec * 1000) + 4500);
             }
           };
           audio.onended = finish;
           audio.onerror = () => {
             // Keep brief visual caption pace if headless browser has no audio sink
+            window.clearTimeout(timerId);
             timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000));
           };
 
           onAudioStart?.();
-          timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000) + 4500);
+          timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000) + 8000);
 
           const playPromise = audio.play();
           if (playPromise && typeof playPromise.catch === 'function') {

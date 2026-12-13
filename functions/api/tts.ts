@@ -3,10 +3,12 @@ import {
   buildLiveTtsSystemInstruction,
   buildTtsCacheKey,
   buildTtsModelChain,
+  buildVerbatimLiveTurn,
+  DEFAULT_LIVE_TTS_MODEL,
+  DEFAULT_TRAILING_SILENCE_MS,
   DEFAULT_TTS_SPEED,
   DEFAULT_TTS_VOICE,
   parseSampleRate,
-  wrapLiveSpeakTurn,
   wrapPcmChunksToWav,
 } from '../../src/lib/ttsRouting';
 
@@ -118,11 +120,34 @@ async function requestGeminiLiveTts(
     let sampleRate = 24000;
     let settled = false;
     let contentSent = false;
+    let turnCompletedAt = 0;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let drainTimer: ReturnType<typeof setTimeout> | null = null;
+    let postTurnTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearAllTimers = () => {
+      clearTimeout(hardTimeoutId);
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      if (drainTimer !== null) clearTimeout(drainTimer);
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+    };
+
+    const finalizeWithCollected = (fallbackError: string, fallbackStatus = 502) => {
+      if (pcmChunks.length > 0) {
+        finish({
+          ok: true,
+          status: 200,
+          wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate, DEFAULT_TRAILING_SILENCE_MS),
+        });
+      } else {
+        finish({ ok: false, status: fallbackStatus, error: fallbackError });
+      }
+    };
 
     const finish = (res: TtsSynthesisResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutId);
+      clearAllTimers();
       try {
         ws?.close(1000, 'done');
       } catch {
@@ -131,17 +156,30 @@ async function requestGeminiLiveTts(
       resolve(res);
     };
 
-    const timeoutId = setTimeout(() => {
-      if (pcmChunks.length > 0) {
-        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
-      } else {
-        finish({ ok: false, status: 504, error: 'Live API TTS timeout' });
-      }
-    }, 15000);
+    const bumpIdleTimer = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        finalizeWithCollected('Live API TTS stream idle timeout', 504);
+      }, 6500);
+    };
+
+    const schedulePostTurnFinish = (delayMs: number) => {
+      if (postTurnTimer !== null) clearTimeout(postTurnTimer);
+      const elapsedSinceTurnComplete = turnCompletedAt ? Date.now() - turnCompletedAt : 0;
+      const clampedDelay = Math.max(40, Math.min(delayMs, 950 - elapsedSinceTurnComplete));
+      postTurnTimer = setTimeout(() => {
+        finalizeWithCollected('Live API turn completed without audio', 502);
+      }, clampedDelay);
+    };
+
+    const hardTimeoutId = setTimeout(() => {
+      finalizeWithCollected('Live API TTS timeout', 504);
+    }, 28000);
 
     const sendSpeakTurn = () => {
       if (contentSent) return;
       contentSent = true;
+      bumpIdleTimer();
       try {
         ws?.send(
           JSON.stringify({
@@ -149,7 +187,7 @@ async function requestGeminiLiveTts(
               turns: [
                 {
                   role: 'user',
-                  parts: [{ text: wrapLiveSpeakTurn(text) }],
+                  parts: [{ text: buildVerbatimLiveTurn(text) }],
                 },
               ],
               turnComplete: true,
@@ -204,6 +242,7 @@ async function requestGeminiLiveTts(
         return;
       }
 
+      let gotAudio = false;
       const parts = msg.serverContent?.modelTurn?.parts ?? [];
       for (const part of parts) {
         if (part.inlineData?.data) {
@@ -211,22 +250,41 @@ async function requestGeminiLiveTts(
             sampleRate = parseSampleRate(part.inlineData.mimeType);
           }
           pcmChunks.push(base64ToUint8Array(part.inlineData.data));
+          gotAudio = true;
         }
       }
 
-      if (msg.serverContent?.turnComplete || (msg.serverContent?.generationComplete && pcmChunks.length > 0)) {
-        if (pcmChunks.length > 0) {
-          finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
-        } else {
-          finish({ ok: false, status: 502, error: 'Live API turn completed without audio' });
+      if (gotAudio) {
+        bumpIdleTimer();
+        if (turnCompletedAt > 0) {
+          schedulePostTurnFinish(200);
         }
+      }
+
+      if (msg.serverContent?.turnComplete) {
+        if (drainTimer !== null) {
+          clearTimeout(drainTimer);
+          drainTimer = null;
+        }
+        if (!turnCompletedAt) {
+          turnCompletedAt = Date.now();
+        }
+        // Wait 350ms after turnComplete so any final trailing PCM packet finishes arriving
+        schedulePostTurnFinish(350);
+        return;
+      }
+
+      if (msg.serverContent?.generationComplete && pcmChunks.length > 0 && drainTimer === null && !turnCompletedAt) {
+        drainTimer = setTimeout(() => {
+          finalizeWithCollected('Live API generationComplete drain timeout', 502);
+        }, 2200);
       }
     });
 
     ws!.addEventListener('close', (rawEvent) => {
       const closeEvt = rawEvent as { code?: number; reason?: string };
       if (pcmChunks.length > 0) {
-        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
+        finalizeWithCollected('closed', 200);
       } else {
         const status = closeEvt.code === 1007 ? 400 : closeEvt.code === 1008 ? 403 : 502;
         finish({
@@ -238,11 +296,7 @@ async function requestGeminiLiveTts(
     });
 
     ws!.addEventListener('error', () => {
-      if (pcmChunks.length > 0) {
-        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
-      } else {
-        finish({ ok: false, status: 502, error: 'Live WS error' });
-      }
+      finalizeWithCollected('Live WS error', 502);
     });
 
     try {
@@ -329,7 +383,7 @@ async function requestGeminiUnaryTts(
 
   const rawBytes = base64ToUint8Array(audioPart.inlineData.data);
   const sampleRate = parseSampleRate(audioPart.inlineData.mimeType);
-  const wavBytes = wrapPcmChunksToWav([rawBytes], sampleRate);
+  const wavBytes = wrapPcmChunksToWav([rawBytes], sampleRate, DEFAULT_TRAILING_SILENCE_MS);
 
   return {
     ok: true,
@@ -412,10 +466,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     airDb: character.audioDsp?.airDb ?? 2.5,
   };
 
-  // Edge Cache lookup (serves repeated Persian showcase items & greetings in <15ms with 0 API quota)
   const edgeCache = (globalThis as unknown as { caches?: CfCacheStorage }).caches?.default;
   const cacheKey = buildTtsCacheKey({
-    modelScope: ttsModelChain[0]?.model || 'gemini-4-live',
+    modelScope: ttsModelChain[0]?.model || DEFAULT_LIVE_TTS_MODEL,
     voiceName,
     speed,
     directorPrompt,

@@ -107,7 +107,7 @@ export function TopTelemetryBar({
 
           <span aria-hidden="true" className="w-px h-4 bg-white/10 shrink-0" />
 
-          {/* Three Precision Dark Micro-Neon Hardware Controls */}
+          {/* Precision Dark Micro-Neon Hardware Controls */}
           <div className="flex items-center gap-1.5 shrink-0">
             <NeonIconButton
               icon={

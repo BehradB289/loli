@@ -82,10 +82,21 @@ export interface ChatRequestBody {
   activeItemTitle?: string;
 }
 
+export interface ChatAudioDsp {
+  speed?: number;
+  warmthDb?: number;
+  clarityDb?: number;
+  airDb?: number;
+}
+
 export interface ChatResponseBody {
   reply: string;
+  audioBase64?: string;
+  audioDsp?: ChatAudioDsp;
   suggestions: string[];
   sources: string[];
+  provider?: string;
+  knowledgeSource?: 'github-live' | 'bundled';
   error?: string;
 }
 
