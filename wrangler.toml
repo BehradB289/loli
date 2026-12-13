@@ -1,0 +1,8 @@
+name = "persian-3d-ai-presenter"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+[vars]
+LLM_BASE_URL = "http://16.192.220.89:20128/v1"
+LLM_MODEL = "b2-reader-combo"
+TTS_VOICE_NAME = "Leda"

@@ -1,0 +1,452 @@
+# ROLE, SYSTEM ARCHITECTURE & PLUG-AND-PLAY MANDATE
+Act as a Principal Full-Stack Creative Technologist, 3D WebGL / VRM Technical Artist, Web Audio DSP Engineer, and Cloudflare Serverless Architect.
+Build a complete, production-ready, zero-config interactive **3D Persian Anime Cat-Girl Presenter** web application designed to be hosted on GitHub and deployed automatically to **Cloudflare Pages** (with Cloudflare Pages Functions).
+
+The entire user interface (UI), typography, layout direction (`lang="fa" dir="rtl"`), character persona (**لونا / Luna**), and spoken responses MUST be in **Persian (فارسی)**, while the codebase, comments, configuration keys, and architecture remain cleanly written in strict TypeScript.
+
+The system must operate as a true **plug-and-play platform** with all user-selected engines pre-wired:
+1. **3D Cat-Girl VRM Stage (`public/avatar.vrm`):** Automatically probes and loads `/avatar.vrm` using `@pixiv/three-vrm`, eliminates stiff T-pose arms, frames the camera with generous headroom for tall cat ears, runs live `SpringBone` physics on cat ears, hair, and tail, tracks the user's cursor and showcase cards with `vrm.lookAt`, and drives real-time Persian lip-sync via `vrm.expressionManager`. (Includes a sleek procedural 3D cyber-obsidian bust fallback `<FallbackBust />` if `public/avatar.vrm` is not yet placed in `public/` so the app never crashes).
+2. **External 9Router LLM Brain (`functions/api/chat.ts`):** Pre-configured for OpenAI-compatible external routing (`LLM_BASE_URL = "http://16.192.220.89:20128/v1"`, `LLM_MODEL = "b2-reader-combo"`, `LLM_API_KEY`) with full environment-variable override support in Cloudflare Pages.
+3. **Winning Gemini Kawaii-Light TTS + Web Audio Studio DSP (`functions/api/tts.ts` + `useLipSync.ts`):** Implements the exact chosen voice preset (`gemini-kawaii-light`, voice `"Leda"`, `1.03x` speed, custom anime protagonist director prompt, RIFF/WAV binary synthesis, and client-side 3-band BiquadFilter DSP chain: Warmth `220Hz +0.5dB`, Persian Clarity `2800Hz +1.5dB Q=1.2`, Studio Air `7500Hz +2.5dB`).
+4. **Build-Time GitHub Knowledge Base (`knowledge/` -> `public/knowledge-index.json`):** Dropping `.pdf`, `.docx`, `.md`, `.txt`, or `links.txt` files into `/knowledge` in GitHub automatically compiles them into a normalized, searchable Persian/English RAG index during `npm run build`.
+5. **No-Code GitHub Persona Editing (`public/character.json` & `public/items.json`):** Editing JSON files directly on GitHub immediately updates Luna's Persian persona, greeting, voice settings, DSP parameters, and showcase items without touching source code.
+
+---
+
+# 1. EXACT REPOSITORY DIRECTORY STRUCTURE
+Generate every file in this exact modular structure completely without placeholders, truncated snippets, or `// TODO` omissions:
+
+```text
+persian-3d-ai-presenter/
+├── functions/
+│   └── api/
+│       ├── chat.ts                  # Cloudflare Pages Function: Build-time RAG retrieval + 9Router LLM
+│       └── tts.ts                   # Cloudflare Pages Function: Gemini TTS (Leda / kawaii-light) + WAV header
+├── knowledge/
+│   ├── sample-guide.md              # Initial Persian sample knowledge document for Luna
+│   └── links.txt                    # Newline-separated URLs to scrape and index at build time
+├── public/
+│   ├── character.json               # Editable Persian persona, voice preset, director prompt & Web Audio DSP
+│   ├── items.json                   # Editable showcase items catalog with camera yaw & auto-intro prompts
+│   └── .gitkeep                     # Drop `avatar.vrm` (or `avatar.glb`) here
+├── scripts/
+│   └── build-knowledge.mjs          # Node.js build-time ingestion script (PDF, DOCX, MD, TXT, URLs -> JSON)
+├── src/
+│   ├── components/
+│   │   ├── Scene3D.tsx              # React Three Fiber canvas, studio lighting, environment, camera framing
+│   │   ├── AvatarHead.tsx           # Universal VRM 0.x/1.0 & GLB loader, T-pose fixer, cat-ear headroom, lip-sync
+│   │   ├── FallbackBust.tsx         # Sleek procedural 3D cyber-obsidian bust when avatar.vrm is absent
+│   │   ├── ShowcaseCard.tsx         # Floating Persian RTL glassmorphic product/topic presentation stage
+│   │   ├── ChatDock.tsx             # Floating Persian RTL input bar, voice mic button, quick topic pills
+│   │   └── CaptionOverlay.tsx       # Real-time synchronized Persian subtitle bar & audio visualizer
+│   ├── hooks/
+│   │   ├── useLipSync.ts            # Web Audio API 3-band studio DSP chain + AnalyserNode formant extractor
+│   │   └── useSpeechQueue.ts        # Sentence-chunked TTS lookahead prefetch queue + in-memory WAV cache
+│   ├── types/
+│   │   └── presenter.ts             # Shared strict TypeScript interfaces for Character, DSP, Items, Chat & RAG
+│   ├── App.tsx                      # Main layout orchestrating 3D stage, showcase state & conversation flow
+│   ├── main.tsx                     # React entry point
+│   └── index.css                    # Tailwind CSS + Vazirmatn Persian font + obsidian glassmorphic utilities
+├── .env.example                     # Pre-filled environment template for local dev & Cloudflare dashboard
+├── index.html                       # HTML shell with lang="fa" dir="rtl" and Google Fonts (Vazirmatn)
+├── package.json                     # Dependencies and `"build": "node scripts/build-knowledge.mjs && vite build"`
+├── tsconfig.json                    # Strict TypeScript config
+├── vite.config.ts                   # Vite config with `@` alias and local dev proxy support
+└── wrangler.toml                    # Cloudflare Pages configuration (`pages_build_output_dir = "dist"`)
+2. DEPENDENCIES, VITE & CLOUDFLARE CONFIGURATION
+package.json Requirements
+Configure package.json with clean, modern versions compatible with Vite + React 18/19:
+
+Runtime Dependencies:
+
+react, react-dom
+
+three, @types/three
+
+@react-three/fiber, @react-three/drei
+
+@pixiv/three-vrm (required for VRMLoaderPlugin, VRMUtils, humanoid bones, expressionManager, lookAt, and springBoneManager)
+
+lucide-react (clean vector icons only — zero emojis in UI)
+
+Build-Time & Dev Dependencies:
+
+vite, @vitejs/plugin-react, typescript, tailwindcss, postcss, autoprefixer
+
+@cloudflare/workers-types
+
+pdf-parse (extracting text from .pdf files in /knowledge)
+
+mammoth (extracting text from .docx Word files in /knowledge)
+
+cheerio (extracting clean article text from URLs listed in /knowledge/links.txt)
+
+NPM Scripts:
+
+"dev": "node scripts/build-knowledge.mjs && vite"
+
+"build": "node scripts/build-knowledge.mjs && vite build"
+
+"index-knowledge": "node scripts/build-knowledge.mjs"
+
+wrangler.toml & .env.example
+Create wrangler.toml:
+
+Ini, TOML
+name = "persian-3d-ai-presenter"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+[vars]
+LLM_BASE_URL = "[http://16.192.220.89:20128/v1](http://16.192.220.89:20128/v1)"
+LLM_MODEL = "b2-reader-combo"
+TTS_VOICE_NAME = "Leda"
+Create .env.example pre-configured with the user's 9Router endpoint and Gemini TTS settings:
+
+تکه‌کد
+# External OpenAI-Compatible LLM Brain (9Router)
+LLM_BASE_URL=[http://16.192.220.89:20128/v1](http://16.192.220.89:20128/v1)
+LLM_API_KEY=sk-f2b7421274a415c6-uk6b1q-8244e03b
+LLM_MODEL=b2-reader-combo
+
+# Server-Side Gemini TTS Key (Used exclusively inside /functions/api/tts.ts)
+GEMINI_API_KEY=your_google_ai_studio_api_key_here
+TTS_VOICE_NAME=Leda
+3. BUILD-TIME KNOWLEDGE BASE INGESTION (scripts/build-knowledge.mjs)
+Write a resilient Node.js ESM script (scripts/build-knowledge.mjs) that runs automatically before vite build on Cloudflare Pages:
+
+Directory Scanning:
+
+Recursively scan ./knowledge (create ./knowledge automatically if missing). Ignore hidden dotfiles (.gitkeep, .DS_Store).
+
+Multi-Format Document Loaders:
+
+.pdf: Read file buffer and extract text via pdf-parse. Wrap each file in try/catch so an encrypted or malformed PDF logs a warning without failing the Cloudflare build.
+
+.docx: Extract clean text via mammoth.extractRawText({ path }).
+
+.md and .txt (excluding links.txt): Read UTF-8 text and strip heavy Markdown formatting markers (#, *, `).
+
+links.txt: Parse line-by-line, skipping blank lines and # comments. For every http:// or https:// URL:
+
+Fetch with an AbortController timeout of 10000ms and a standard browser User-Agent.
+
+Parse HTML with cheerio, strip <script>, <style>, <nav>, <footer>, <header>, <aside>, <noscript>, and extract <title> plus clean main body text.
+
+Catch network/timeout errors gracefully so an unreachable external site never breaks deployment.
+
+Persian & Arabic Character Normalization:
+
+Normalize Arabic letter variants to standard Persian Unicode (\u064A ي -> \u06CC ی, \u0643 ك -> \u06A9 ک, \u200C half-space preserved cleanly).
+
+Collapse redundant whitespace while preserving sentence boundaries.
+
+Sentence-Aware Overlapping Chunker & Tokenizer:
+
+Split normalized text into overlapping chunks (targetSize = 650 characters, overlap = 120 characters), breaking cleanly at Persian/English sentence boundaries (., ؟, !, ؛, \n).
+
+Generate normalized search tokens (filtering common Persian and English stop words) for rapid retrieval inside Cloudflare Functions.
+
+Artifact Output (public/knowledge-index.json):
+
+JSON
+{
+  "generatedAt": "2026-12-13T00:00:00.000Z",
+  "totalDocuments": 1,
+  "totalChunks": 3,
+  "chunks": [
+    {
+      "id": "chunk-001",
+      "source": "sample-guide.md",
+      "sourceType": "md",
+      "title": "راهنمای سامانه",
+      "text": "...",
+      "tokens": ["راهنما", "سامانه"]
+    }
+  ]
+}
+Include a helpful initial Persian sample file knowledge/sample-guide.md introducing Luna and explaining how the platform works so the knowledge base has real data on first boot.
+
+4. EDITABLE PERSIAN CHARACTER & SHOWCASE CONFIGS (public/)
+public/character.json
+Create public/character.json pre-populated with the user's exact winning preset (gemini-kawaii-light / Luna / Leda / 1.03x / Web Audio DSP settings) and a TTS-safe Persian system prompt:
+
+JSON
+{
+  "characterName": "Luna",
+  "displayNameFa": "لونا",
+  "subtitle": "مجری و راهنمای هوشمند سه‌بعدی",
+  "presetId": "gemini-kawaii-light",
+  "ttsEngine": "gemini",
+  "voiceName": "Leda",
+  "speakingRate": 1.03,
+  "voiceDirectorPrompt": "Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.",
+  "audioDsp": {
+    "lowShelfWarmthHz": 220,
+    "warmthDb": 0.5,
+    "clarityPeakingHz": 2800,
+    "clarityQ": 1.2,
+    "clarityGainDb": 1.5,
+    "highShelfAirHz": 7500,
+    "airDb": 2.5
+  },
+  "greeting": "سلام! خیلی خوش اومدی. من لونا هستم. روی هر کدوم از بخش‌ها کلیک کن تا برات معرفی کنم، یا هر سؤالی داری ازم بپرس.",
+  "fallbackReply": "الان ارتباطم با سرور اطلاعات قطع شد. لطفاً چند لحظه دیگه دوباره امتحان کن.",
+  "noKnowledgeReply": "توی اطلاعات فعلی من مورد دقیقی درباره این سؤال ثبت نشده، اما می‌تونم بخش‌های ویترین رو کامل برات توضیح بدم.",
+  "temperature": 0.45,
+  "maxTokens": 320,
+  "systemPrompt": "تو «لونا» هستی؛ یک مجری و راهنمای هوشمند با شخصیتی شاداب، باهوش، خوش‌برخورد و دقیق. وظیفه تو معرفی آیتم‌های ویترین و پاسخ دادن به سؤالات کاربر بر اساس «اطلاعات مرجع» است.\n\nقوانین حیاتی برای تولید متن (چون متن تو مستقیماً به صدای زنده تبدیل می‌شود):\n1. هرگز از ایموجی، شکلک، ستاره (**)، هشتگ (#)، خط تیره لیست (-)، بولت‌پوینت یا آدرس لینک (URL) در پاسخ استفاده نکن.\n2. جملات را روان، طبیعی، محاوره‌ای و خوش‌آهنگ بنویس تا هنگام خوانده شدن توسط سیستم صوتی کاملاً انسانی و دلنشین به نظر برسد.\n3. پاسخ‌ها را کوتاه، شفاف و مفید نگه دار (حداکثر ۲ تا ۳ جمله کوتاه در هر پاسخ) تا مخاطب خسته نشود.\n4. اعداد و اصطلاحات فنی را خوانا بنویس.\n5. اگر پاسخ سؤال کاربر در اطلاعات مرجع وجود نداشت، صادقانه و محترمانه بگو که در منابع فعلی اطلاعاتی در این مورد نداری و از خودت اطلاعات نادرست نساز.\n6. اگر کاربر درباره یکی از آیتم‌های ویترین پرسید یا خواست آن را معرفی کنی، نکات کلیدی آن را جذاب و صمیمی توضیح بده."
+}
+public/items.json
+Create public/items.json with 3 rich sample Persian showcase items:
+
+JSON
+[
+  {
+    "id": "item-1",
+    "badge": "معرفی اول",
+    "title": "هوش مصنوعی ابری پرسرعت",
+    "summary": "پاسخ‌گویی هوشمند در لبه شبکه با امنیت کامل کلیدها و کمترین تأخیر ممکن برای کاربران.",
+    "highlights": [
+      "اجرای بدون سرور روی شبکه جهانی کلادفلر",
+      "حفاظت کامل از کلیدهای دسترسی در سمت سرور",
+      "اتصال مستقیم به مدل‌های زبانی پیشرفته"
+    ],
+    "accentColor": "#f59e0b",
+    "cameraYaw": -0.24,
+    "autoPrompt": "این آیتم اول یعنی هوش مصنوعی ابری پرسرعت رو به زبان ساده و جذاب برای بازدیدکننده معرفی کن."
+  },
+  {
+    "id": "item-2",
+    "badge": "معرفی دوم",
+    "title": "پایگاه دانش خودکار در گیت‌هاب",
+    "summary": "تبدیل خودکار فایل‌های PDF، Word و لینک‌های وب‌سایت به حافظه اختصاصی لونا.",
+    "highlights": [
+      "پشتیبانی کامل از اسناد فارسی و انگلیسی",
+      "به‌روزرسانی خودکار با هر تغییر در مخزن گیت‌هاب",
+      "پاسخ‌گویی دقیق بر اساس مستندات واقعی شما"
+    ],
+    "accentColor": "#10b981",
+    "cameraYaw": -0.26,
+    "autoPrompt": "قابلیت پایگاه دانش خودکار و خواندن فایل‌های PDF و Word رو توضیح بده."
+  },
+  {
+    "id": "item-3",
+    "badge": "معرفی سوم",
+    "title": "انیمیشن چهره و صدای طبیعی",
+    "summary": "هماهنگی دقیق حرکت لب‌ها، پلک زدن، فیزیک گوش‌ها و موها با صدای شفاف فارسی.",
+    "highlights": [
+      "پشتیبانی کامل از مدل‌های سه‌بعدی VRM",
+      "پردازش استودیویی صدا با اکولایزر سه‌بانده",
+      "تعقیب نگاه کاربر و واکنش زنده به انتخاب‌ها"
+    ],
+    "accentColor": "#38bdf8",
+    "cameraYaw": -0.22,
+    "autoPrompt": "درباره نحوه صحبت کردن طبیعی، حرکت لب‌ها و طراحی سه‌بعدی خودت توضیح بده."
+  }
+]
+5. CLOUDFLARE PAGES FUNCTIONS BACKEND (functions/api/)
+A. functions/api/chat.ts (9Router External LLM + Build-Time RAG)
+Implement onRequestPost (and onRequestOptions for clean CORS preflight) for Cloudflare Pages Functions:
+
+Read Static Public Assets Inside Cloudflare Workers:
+
+Fetch /character.json, /items.json, and /knowledge-index.json via context.env.ASSETS.fetch(new URL('/...', context.request.url)) with safe fallback defaults if any file is absent.
+
+Persian/English RAG Retrieval Engine:
+
+Normalize incoming message and optional activeItemId / activeItemTitle (converting Arabic ي/ك to Persian ی/ک).
+
+Score every chunk in knowledge-index.json:
+
+Exact phrase/substring match boost (+8)
+
+Normalized token overlap weighting (+2.5 per matching token)
+
+Active showcase item title relevance boost (+3)
+
+Select top 5 chunks with score > 0.
+
+Construct Prompt & Call 9Router External LLM:
+
+Read LLM_BASE_URL (fallback "http://16.192.220.89:20128/v1"), LLM_API_KEY (fallback "sk-f2b7421274a415c6-uk6b1q-8244e03b"), and LLM_MODEL (fallback "b2-reader-combo") from context.env.
+
+Build OpenAI-compatible messages array:
+
+system: character.systemPrompt + concise list of items.json titles/summaries + formatted [اطلاعات مرجع] block containing the retrieved chunks (instructing Luna to use character.noKnowledgeReply if the user asks a factual question absent from [اطلاعات مرجع]).
+
+Last 6 turns of history (user / assistant), followed by current user message.
+
+Send POST ${baseUrl.replace(/\/$/, '')}/chat/completions with Authorization: Bearer ${apiKey}, Content-Type: application/json, model, messages, temperature: character.temperature ?? 0.45, max_tokens: character.maxTokens ?? 320.
+
+Wrap upstream fetch in try/catch and return character.fallbackReply cleanly on network timeout/error.
+
+TTS-Safe Persian Output Sanitizer:
+
+Strip residual Markdown (**, __, ##, `), bullet prefixes (- , * ), URLs (https?://\S+), and emojis from the reply text so Luna's voice never reads raw symbols aloud.
+
+Return JSON { reply: string, sources: string[] }.
+
+B. functions/api/tts.ts (Winning gemini-kawaii-light / Leda Server-Side TTS)
+Implement onRequestPost for Cloudflare Pages Functions using the exact winning preset logic:
+
+Constants & Environment:
+
+TypeScript
+const PRIMARY_TTS_MODEL = 'gemini-3.8-flash-tts';
+const FALLBACK_TTS_MODEL = 'gemini-2.5-flash';
+const CHOSEN_VOICE = 'Leda';
+const CHOSEN_SPEED = 1.03;
+const DIRECTOR_PROMPT =
+  'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
+Allow optional override of voiceName, directorPrompt, or speakingRate from character.json or request body, defaulting to CHOSEN_VOICE, DIRECTOR_PROMPT, and CHOSEN_SPEED.
+
+Gemini Request & Automatic Model Resilience:
+
+Read GEMINI_API_KEY from context.env. If missing, return HTTP 503 JSON { error: 'کلید GEMINI_API_KEY در تنظیمات کلادفلر تنظیم نشده است.', missingKey: true, fallbackToBrowserTTS: true }.
+
+First request PRIMARY_TTS_MODEL (gemini-3.8-flash-tts) with speech_metadata: { style: directorPrompt }, responseModalities: ['AUDIO'], and prebuiltVoiceConfig: { voiceName }.
+
+If PRIMARY_TTS_MODEL returns 404 or 400 (e.g., if an API key tier only has gemini-2.5-flash enabled), automatically retry seamlessly against FALLBACK_TTS_MODEL (gemini-2.5-flash) with the director prompt prepended cleanly so audio generation never fails!
+
+Binary RIFF/WAV Conversion (geminiAudioToWavBytes):
+
+Decode inlineData.data base64 bytes.
+
+Inspect the first 4 bytes for RIFF (0x52 0x49 0x46 0x46) or audio/wav mimeType; if already WAV, return directly.
+
+Otherwise wrap raw 16-bit mono PCM (rate parsed from mimeType or 24000 Hz) in a valid 44-byte RIFF/WAVE header.
+
+Return new Response(wavBytes, { status: 200, headers: { 'Content-Type': 'audio/wav', 'Cache-Control': 'public, max-age=86400', 'X-Voice-Preset': 'gemini-kawaii-light', 'X-Audio-Dsp': JSON.stringify({ speed: CHOSEN_SPEED, warmthDb: 0.5, clarityDb: 1.5, airDb: 2.5 }) } }).
+
+If rate-limited (429) or upstream fails, return HTTP 503 JSON { fallbackToBrowserTTS: true, error: '...' } so the frontend transitions smoothly to fa-IR browser speech synthesis.
+
+6. WEB AUDIO API STUDIO DSP CHAIN & REAL-TIME LIP-SYNC (src/hooks/)
+A. src/hooks/useLipSync.ts (3-Band Studio EQ + Vocal Formant Extractor)
+Implement a singleton AudioContext manager (resumed cleanly on first user click/tap) that builds the exact recommended Web Audio API DSP chain for Luna's gemini-kawaii-light voice:
+
+Plaintext
+AudioBufferSourceNode (playbackRate.value = dsp.speed ?? 1.03)
+  -> BiquadFilterNode (type: "lowshelf", frequency: 220, gain: +0.5 dB)          // Warmth
+  -> BiquadFilterNode (type: "peaking",  frequency: 2800, Q: 1.2, gain: +1.5 dB) // Persian Consonant Clarity
+  -> BiquadFilterNode (type: "highshelf", frequency: 7500, gain: +2.5 dB)        // Studio Air Brightness
+  -> AnalyserNode (fftSize: 512, smoothingTimeConstant: 0.65)
+  -> GainNode (mute/unmute control)
+  -> audioCtx.destination
+Real-Time Lip-Sync Sampling (sampleLipSync()):
+
+Read analyser.getByteFrequencyData(freqData) at 60fps without triggering React re-renders.
+
+Extract weighted vocal formant energy bands:
+
+jaw (250Hz – 900Hz): Normalized 0.0 .. 1.0 -> drives VRM aa open-mouth vowel.
+
+funnel (900Hz – 2400Hz): Normalized 0.0 .. 1.0 -> drives VRM oh / ou rounded lips.
+
+wide (2400Hz – 4500Hz): Normalized 0.0 .. 1.0 -> drives VRM ee / ih smile vowels.
+
+energy: Overall RMS/band energy (0.0 .. 1.0) with a clean noise floor gate (< 0.04 snaps to 0).
+
+Also support a synthetic syllable envelope generator when fallbackToBrowserTTS is active so Luna's mouth still animates smoothly even without an API key!
+
+B. src/hooks/useSpeechQueue.ts
+Persian Sentence Splitter: Split replies on [.؟!؛\n]+ while keeping short clauses merged (minLength = 16 chars) so speech flows naturally.
+
+Lookahead Prefetch Queue: While Sentence 1 is playing through the Web Audio DSP chain, concurrently prefetch /api/tts for Sentence 2 and Sentence 3 in the background so there are zero awkward pauses between sentences.
+
+In-Memory WAV Cache: Cache fetched ArrayBuffer audio responses in a Map<string, ArrayBuffer> keyed by ${voiceName}:${speakingRate}:${text} so re-clicking any showcase item plays instantaneously with zero API latency.
+
+7. 3D STAGE & CAT-GIRL VRM PRESENTER CALIBRATION (src/components/)
+A. src/components/Scene3D.tsx
+Full-viewport <Canvas shadows dpr={[1, 2]} camera={{ fov: 30, near: 0.05, far: 50, position: [0, 1.38, 1.25] }}>.
+
+Three-Point Studio Lighting:
+
+Deep obsidian backdrop (#07080c) + subtle radial studio glow behind the character.
+
+Warm soft key light (#fff5e8, intensity 2.1, front-upper-right).
+
+Cool fill light (#93c5fd, intensity 0.75, left).
+
+Crisp accent rim light (#f59e0b or dynamically tinted to the active showcase item's accentColor, intensity 1.8, behind the cat ears and hair silhouette).
+
+<Environment preset="city" environmentIntensity={0.35} /> for glossy anime eye specular highlights.
+
+B. src/components/AvatarHead.tsx (Cat-Girl VRM 0.x & 1.0 Specialist Rig)
+Asset Probing & Loading:
+
+Probe /avatar.vrm via HEAD request first; if present, load with GLTFLoader + VRMLoaderPlugin (@pixiv/three-vrm). (If /avatar.vrm is missing, probe /avatar.glb, and if neither exists yet, render <FallbackBust /> cleanly).
+
+Call VRMUtils.removeUnnecessaryVertices(gltf.scene), VRMUtils.combineSkeletons(gltf.scene), and VRMUtils.rotateVRM0(vrm) so VRM 0.x models automatically face +Z toward the camera.
+
+Set frustumCulled = false on all skinned meshes.
+
+Automatic T-Pose Elimination (Relaxed Natural Arms):
+
+Access vrm.humanoid normalized bones (leftUpperArm, rightUpperArm, leftLowerArm, rightLowerArm).
+
+Compute dynamic axis sign from leftLowerArm.position.x so both VRM 0.x and VRM 1.0 lower the arms naturally downward (~68°, never upward):
+
+TypeScript
+const leftSign = (leftLowerArm?.position.x ?? 1) >= 0 ? -1 : 1;
+const rightSign = (rightLowerArm?.position.x ?? -1) >= 0 ? -1 : 1;
+if (leftUpperArm) {
+  leftUpperArm.rotation.z = leftSign * 1.18;
+  leftUpperArm.rotation.x = 0.08;
+}
+if (rightUpperArm) {
+  rightUpperArm.rotation.z = rightSign * 1.18;
+  rightUpperArm.rotation.x = 0.08;
+}
+if (leftLowerArm) {
+  leftLowerArm.rotation.z = leftSign * 0.14;
+  leftLowerArm.rotation.y = -leftSign * 0.18;
+}
+if (rightLowerArm) {
+  rightLowerArm.rotation.z = rightSign * 0.14;
+  rightLowerArm.rotation.y = -rightSign * 0.18;
+}
+Cat-Ear Headroom & Smart Camera Framing:
+
+Read world position of vrm.humanoid.getNormalizedBoneNode('head') (headY) and chest (chestY).
+
+Aim the camera slightly above headY (targetY = headY + 0.045) leaving 22% vertical headroom above the skull so tall cat ears (nekomimi) and hair ribbons are never cropped!
+
+Support the top bar camera toggle ("نمای نزدیک چهره / نمای بالاتنه") smoothly damping camera z distance between Close-Up Portrait (0.95m) and Waist-Up Presenter (1.65m).
+
+60fps Animation, Lip-Sync, Eye Tracking & SpringBone Physics (useFrame):
+
+Clamp const dt = Math.min(rawDelta, 0.05); and call vrm.update(dt) every frame so vrm.springBoneManager drives bouncy physics on her cat ears, bangs, side hair, and tail.
+
+Lip-Sync (vrm.expressionManager): Smoothly damp (lambda = 20) aa (jaw * 0.95), oh & ou (funnel * 0.85), and ee & ih (wide * 0.75), paired with a gentle resting smile (happy: 0.16, rising to 0.38 when greeting/introducing items and automatically attenuating during wide aa mouth openings so the mesh never over-deforms).
+
+Eye Tracking (vrm.lookAt) & Blinking: Assign a THREE.Object3D lookAtTarget to vrm.lookAt.target that smoothly tracks the user's pointer (lambda = 12), while head and neck bones follow at 35% angle (lambda = 5.5). When activeItem changes, glance toward the showcase card for 1.35s with a playful head tilt (head.rotation.z = 0.07). Run a stochastic blink timer (2.6s – 4.8s, including occasional double-blinks) on blinkLeft and blinkRight.
+
+Alive Speech & Idle Motion: Layer subtle chest breathing, gentle arm sway (±0.025 rad), and rhythmic head nods synced to energy while Luna is speaking.
+
+C. src/components/FallbackBust.tsx
+Render a sleek procedural 3D cyber-obsidian stylized bust with glowing eyes and audio-reactive mouth indicator if /avatar.vrm has not been uploaded yet.
+
+8. PERSIAN RTL GLASSMORPHIC INTERFACE (src/App.tsx & UI Components)
+Typography & Direction: Load Vazirmatn (300, 400, 500, 700) in index.html, set <html lang="fa" dir="rtl">, and use crisp lucide-react icons (zero emojis).
+
+Layout Components:
+
+Top Floating Header Bar: Displays Luna's name & subtitle (character.displayNameFa, character.subtitle), live status badge (آماده پاسخ‌گویی / در حال فکر کردن... / در حال صحبت...), camera framing toggle (نمای نزدیک / نمای بالاتنه), replay last response button, and audio mute/unmute toggle.
+
+Floating Showcase Card (ShowcaseCard.tsx): Positioned on the right side on desktop (and compact card above the dock on mobile) without blocking Luna in the center. Shows active item badge, title, summary, highlights, Previous/Next arrows, and "معرفی صوتی این بخش" button.
+
+Synchronized Persian Subtitle Capsule (CaptionOverlay.tsx): Floats subtly below Luna's chin displaying the exact Persian sentence being spoken alongside a 5-bar real-time voice visualizer.
+
+Bottom Interaction Dock (ChatDock.tsx): Quick-select topic pills from items.json, Persian text input (placeholder="سؤالت رو بپرس یا موضوعی رو انتخاب کن..."), send/stop button, and Persian voice-input microphone (SpeechRecognition with lang = 'fa-IR').
+
+9. QUALITY BAR & PERSIAN README.md
+Ensure npm run build compiles with zero TypeScript or Vite bundling errors.
+
+Include a concise Persian README.md explaining:
+
+Connecting GitHub to Cloudflare Pages (Build command: npm run build, Output directory: dist) and setting GEMINI_API_KEY, LLM_BASE_URL, LLM_API_KEY, and LLM_MODEL in Cloudflare Environment Variables.
+
+Placing the cat-girl VRM file as public/avatar.vrm.
+
+Adding PDFs, Word docs, or links.txt into knowledge/ and editing public/character.json directly on GitHub.

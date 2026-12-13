@@ -1,0 +1,6 @@
+{
+  "name": "لونا — مجری هوشمند سه‌بعدی",
+  "description": "مجری و راهنمای هوشمند سه‌بعدی فارسی با رابط شیشه‌ای فضایی، پایگاه دانش خودکار، همگام‌سازی زنده لب و گفتگوی صوتی طبیعی.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
