@@ -11,16 +11,20 @@ interface PagesContext {
   env: Env;
 }
 
-const ALLOWED_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const;
+const ALLOWED_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.5-transcribe',
+  'gemini-2.5-flash',
+] as const;
 type AllowedGeminiModel = (typeof ALLOWED_MODELS)[number];
 
 const DEFAULT_MODEL: AllowedGeminiModel = 'gemini-3.5-flash-lite';
-const FALLBACK_MODEL: AllowedGeminiModel = 'gemini-3.8-flash';
 const DEFAULT_TEMPERATURE = 0;
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const DEFAULT_ASR_INSTRUCTION =
   'Transcribe the Persian (Farsi) audio accurately and concisely for a real-time voice conversation. Use standard Persian letters (ی and ک) and natural spacing. Return only the spoken text immediately with zero commentary.';
 const BASE_CONTEXT_HINTS =
-  'لونا، کلادفلر، Cloudflare Pages، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
+  'لونا، کلادفلر، Cloudflare، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -99,7 +103,7 @@ export async function onRequestOptions(): Promise<Response> {
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const apiKey = context.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return jsonResponse(
       {
         error: 'کلید GEMINI_API_KEY در تنظیمات کلادفلر وارد نشده است.',
@@ -125,8 +129,12 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'داده صوتی دریافت نشد.' }, 400);
   }
 
+  if (audioField.size > MAX_AUDIO_BYTES) {
+    return jsonResponse({ error: 'حجم فایل صوتی بیش از حد مجاز است.' }, 413);
+  }
+
   const requestedModel = String(formData.get('model') || DEFAULT_MODEL);
-  const model: AllowedGeminiModel = (ALLOWED_MODELS as readonly string[]).includes(requestedModel)
+  const primaryModel: AllowedGeminiModel = (ALLOWED_MODELS as readonly string[]).includes(requestedModel)
     ? (requestedModel as AllowedGeminiModel)
     : DEFAULT_MODEL;
 
@@ -139,7 +147,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   let itemTitlesHint = '';
   try {
     if (context.env.ASSETS) {
-      const itemsRes = await context.env.ASSETS.fetch(new URL('/items.json', context.request.url));
+      const itemsRes = await context.env.ASSETS.fetch(
+        new Request(new URL('/items.json', context.request.url)),
+      );
       if (itemsRes.ok) {
         const items = (await itemsRes.json()) as ShowcaseItem[];
         itemTitlesHint = items.map((i) => i.title).filter(Boolean).join('، ');
@@ -156,29 +166,35 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const base64Audio = arrayBufferToBase64(audioBuffer);
   const mimeType = (audioField.type || 'audio/webm').split(';')[0];
 
-  try {
-    let result = await callGeminiStt(apiKey, model, mimeType, base64Audio, fullPrompt, temperature);
+  const modelChain: AllowedGeminiModel[] = Array.from(
+    new Set<AllowedGeminiModel>([
+      primaryModel,
+      'gemini-3.5-transcribe',
+      'gemini-2.5-flash',
+    ]),
+  );
 
-    if (
-      !result.ok &&
-      model === DEFAULT_MODEL &&
-      (result.status === 429 || result.status === 503 || result.status === 404)
-    ) {
-      result = await callGeminiStt(
-        apiKey,
-        FALLBACK_MODEL,
-        mimeType,
-        base64Audio,
-        fullPrompt,
-        temperature,
-      );
+  try {
+    let result: { ok: boolean; status: number; transcript?: string; error?: string } = {
+      ok: false,
+      status: 503,
+    };
+    let modelUsed: string = primaryModel;
+
+    for (const model of modelChain) {
+      result = await callGeminiStt(apiKey, model, mimeType, base64Audio, fullPrompt, temperature);
+      if (result.ok) {
+        modelUsed = model;
+        break;
+      }
+      if (result.status === 401 || result.status === 403) break;
     }
 
     if (!result.ok) {
       return jsonResponse(
         {
           fallbackToBrowserSTT: true,
-          error: result.error || 'خطا در تبدیل گفتار به متن.',
+          error: 'خطا در تبدیل گفتار به متن.',
         },
         503,
       );
@@ -186,7 +202,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
     return jsonResponse({
       transcript: result.transcript || '',
-      modelUsed: model,
+      modelUsed,
     });
   } catch {
     return jsonResponse(

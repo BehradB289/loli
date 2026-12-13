@@ -11,9 +11,13 @@ interface PagesContext {
   env: Env;
 }
 
-const PRIMARY_TTS_MODEL = 'gemini-3.8-flash-tts';
-const SECONDARY_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
-const FALLBACK_TTS_MODEL = 'gemini-2.5-flash';
+const TTS_MODEL_CHAIN: ReadonlyArray<{ model: string; useSpeechMetadata: boolean }> = [
+  { model: 'gemini-3.8-flash-tts', useSpeechMetadata: true },
+  { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: true },
+  { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: false },
+  { model: 'gemini-2.5-flash-preview-tts', useSpeechMetadata: false },
+];
+
 const CHOSEN_VOICE = 'Leda';
 const CHOSEN_SPEED = 1.03;
 const DIRECTOR_PROMPT =
@@ -158,7 +162,7 @@ export async function onRequestOptions(): Promise<Response> {
 
 export async function onRequestPost(context: PagesContext): Promise<Response> {
   const apiKey = context.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return jsonResponse(
       {
         error: 'کلید GEMINI_API_KEY در تنظیمات کلادفلر تنظیم نشده است.',
@@ -182,7 +186,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'بدنه درخواست صوتی نامعتبر است.', fallbackToBrowserTTS: true }, 400);
   }
 
-  const text = typeof reqBody.text === 'string' ? reqBody.text.trim() : '';
+  const text = typeof reqBody.text === 'string' ? reqBody.text.trim().slice(0, 1800) : '';
   if (!text) {
     return jsonResponse({ error: 'متن برای تبدیل به گفتار خالی است.' }, 400);
   }
@@ -190,7 +194,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   let character: Partial<CharacterConfig> = {};
   try {
     if (context.env.ASSETS) {
-      const charRes = await context.env.ASSETS.fetch(new URL('/character.json', context.request.url));
+      const charRes = await context.env.ASSETS.fetch(
+        new Request(new URL('/character.json', context.request.url)),
+      );
       if (charRes.ok) {
         character = (await charRes.json()) as Partial<CharacterConfig>;
       }
@@ -204,21 +210,36 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const speed = Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) || CHOSEN_SPEED;
 
   try {
-    let result = await requestGeminiTts(apiKey, PRIMARY_TTS_MODEL, text, voiceName, directorPrompt, true);
+    let lastError = '';
+    let selectedModel = '';
+    let result: { ok: boolean; status: number; data?: string; mimeType?: string; error?: string } = {
+      ok: false,
+      status: 503,
+    };
 
-    if (!result.ok && (result.status === 400 || result.status === 404)) {
-      result = await requestGeminiTts(apiKey, SECONDARY_TTS_MODEL, text, voiceName, directorPrompt, true);
-    }
-
-    if (!result.ok && (result.status === 400 || result.status === 404)) {
-      result = await requestGeminiTts(apiKey, FALLBACK_TTS_MODEL, text, voiceName, directorPrompt, false);
+    for (const candidate of TTS_MODEL_CHAIN) {
+      result = await requestGeminiTts(
+        apiKey,
+        candidate.model,
+        text,
+        voiceName,
+        directorPrompt,
+        candidate.useSpeechMetadata,
+      );
+      if (result.ok && result.data) {
+        selectedModel = candidate.model;
+        break;
+      }
+      lastError = `${candidate.model}:${result.status}`;
+      if (result.status === 401 || result.status === 403) break;
     }
 
     if (!result.ok || !result.data) {
       return jsonResponse(
         {
           fallbackToBrowserTTS: true,
-          error: result.error || 'سرویس صوتی جمینای در دسترس نیست.',
+          diagnosticCode: lastError || 'TTS_FAILED',
+          error: 'سرویس صوتی جمینای در دسترس نیست.',
         },
         503,
       );
@@ -232,12 +253,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       airDb: character.audioDsp?.airDb ?? 2.5,
     };
 
-    return new Response(wavBytes.buffer as ArrayBuffer, {
+    return new Response(wavBytes.slice().buffer, {
       status: 200,
       headers: {
         'Content-Type': 'audio/wav',
         'Cache-Control': 'public, max-age=86400',
         'X-Voice-Preset': 'gemini-kawaii-light',
+        'X-TTS-Model': selectedModel,
         'X-Audio-Dsp': JSON.stringify(dspHeader),
       },
     });

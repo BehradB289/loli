@@ -107,10 +107,30 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  app.get('/api/health', async (_req, res) => {
+    const [knowledgeIndex, items] = await Promise.all([
+      readPublicJson<KnowledgeIndex>('knowledge-index.json', {
+        generatedAt: '',
+        totalDocuments: 0,
+        totalChunks: 0,
+        chunks: [],
+      }),
+      readPublicJson<ShowcaseItem[]>('items.json', []),
+    ]);
+    res.json({
+      ok: true,
+      hasLlmKey: Boolean(process.env.LLM_API_KEY?.trim() && process.env.LLM_API_KEY.trim() !== 'YOUR_LLM_API_KEY'),
+      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      hasAssets: true,
+      knowledgeChunks: knowledgeIndex.totalChunks || knowledgeIndex.chunks?.length || 0,
+      itemsCount: items.length,
+    });
+  });
+
   // POST /api/chat — External 9Router LLM + Build-Time RAG + Gemini fallback
   app.post('/api/chat', async (req, res) => {
     const body = (req.body || {}) as ChatRequestBody;
-    const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
+    const rawMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
     if (!rawMessage) {
       res.status(400).json({ error: 'پیام کاربر خالی است.' });
       return;
@@ -340,6 +360,12 @@ async function createServer() {
       let audioResult = await tryModel('gemini-3.8-flash-tts', true).catch(() => null);
       if (!audioResult) {
         audioResult = await tryModel('gemini-3.8-flash-lite-tts', true).catch(() => null);
+      }
+      if (!audioResult) {
+        audioResult = await tryModel('gemini-3.8-flash-lite-tts', false).catch(() => null);
+      }
+      if (!audioResult) {
+        audioResult = await tryModel('gemini-2.5-flash-preview-tts', false).catch(() => null);
       }
 
       if (!audioResult) {

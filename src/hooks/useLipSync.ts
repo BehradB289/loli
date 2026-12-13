@@ -37,6 +37,8 @@ export function useLipSync(initialMuted = false) {
   const peakingRef = useRef<BiquadFilterNode | null>(null);
   const highShelfRef = useRef<BiquadFilterNode | null>(null);
   const activeSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const activeHtmlAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeHtmlAudioUrlRef = useRef<string | null>(null);
   const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
 
   const isPlayingRef = useRef(false);
@@ -44,7 +46,7 @@ export function useLipSync(initialMuted = false) {
   const playbackStartTimeRef = useRef(0);
   const playbackDurationRef = useRef(1);
 
-  // Browser TTS synthetic oscillator state
+  // Synthetic vowel oscillator state (used for HTMLAudioElement fallback & browser SpeechSynthesis)
   const synthActiveRef = useRef(false);
   const synthWordPulseRef = useRef(0);
   const synthStartMsRef = useRef(0);
@@ -115,7 +117,7 @@ export function useLipSync(initialMuted = false) {
     try {
       await Promise.race([
         ctx.resume(),
-        new Promise<void>((resolve) => window.setTimeout(resolve, 180)),
+        new Promise<void>((resolve) => window.setTimeout(resolve, 650)),
       ]);
       return (ctx.state as AudioContextState) === 'running';
     } catch {
@@ -125,8 +127,19 @@ export function useLipSync(initialMuted = false) {
 
   const unlockAudio = useCallback(async () => {
     const ctx = ensureDspChain();
-    if (ctx && ctx.state === 'suspended') {
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
       await safeResumeContext(ctx);
+    }
+    // 1-sample silent buffer unlock for iOS Safari & strict browser autoplay policies
+    try {
+      const silent = ctx.createBuffer(1, 1, ctx.sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore if audio sink is unavailable
     }
   }, [ensureDspChain, safeResumeContext]);
 
@@ -150,7 +163,10 @@ export function useLipSync(initialMuted = false) {
     if (ctx && gain) {
       const now = ctx.currentTime;
       gain.gain.cancelScheduledValues(now);
-      gain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.01); // smooth ~30ms ramp
+      gain.gain.setTargetAtTime(muted ? 0 : 1, now, 0.01);
+    }
+    if (activeHtmlAudioRef.current) {
+      activeHtmlAudioRef.current.muted = muted;
     }
   }, []);
 
@@ -167,6 +183,24 @@ export function useLipSync(initialMuted = false) {
     f.bands[2] = 0;
     f.bands[3] = 0;
     f.bands[4] = 0;
+  }, []);
+
+  const cleanupHtmlAudio = useCallback(() => {
+    if (activeHtmlAudioRef.current) {
+      try {
+        activeHtmlAudioRef.current.onended = null;
+        activeHtmlAudioRef.current.onerror = null;
+        activeHtmlAudioRef.current.pause();
+        activeHtmlAudioRef.current.src = '';
+      } catch {
+        // Ignore
+      }
+      activeHtmlAudioRef.current = null;
+    }
+    if (activeHtmlAudioUrlRef.current) {
+      URL.revokeObjectURL(activeHtmlAudioUrlRef.current);
+      activeHtmlAudioUrlRef.current = null;
+    }
   }, []);
 
   const cancelPendingSpeechRef = useRef<(() => void) | null>(null);
@@ -193,6 +227,8 @@ export function useLipSync(initialMuted = false) {
       activeSourceRef.current = null;
     }
 
+    cleanupHtmlAudio();
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -202,7 +238,7 @@ export function useLipSync(initialMuted = false) {
     }
 
     resetFrame();
-  }, [resetFrame]);
+  }, [cleanupHtmlAudio, resetFrame]);
 
   const playBuffer = useCallback(
     async (
@@ -212,14 +248,9 @@ export function useLipSync(initialMuted = false) {
       onAudioStart?: () => void,
     ): Promise<void> => {
       const ctx = ensureDspChain(dsp);
-      if (!ctx || !lowShelfRef.current) {
-        onAudioStart?.();
-        return;
-      }
+      const speed = dsp.speed ?? DEFAULT_DSP.speed ?? 1.03;
 
-      const isRunning = await safeResumeContext(ctx);
-
-      // Stop any previous node without clearing caller's flow
+      // Stop any previous node cleanly
       if (activeSourceRef.current) {
         try {
           activeSourceRef.current.onended = null;
@@ -230,87 +261,132 @@ export function useLipSync(initialMuted = false) {
         }
         activeSourceRef.current = null;
       }
+      cleanupHtmlAudio();
 
-      const cloned = arrayBuffer.slice(0);
-      const audioBuffer = await ctx.decodeAudioData(cloned);
-      const speed = dsp.speed ?? DEFAULT_DSP.speed ?? 1.03;
-      const durationSec = Math.max(0.25, audioBuffer.duration / speed);
+      const isRunning = ctx ? await safeResumeContext(ctx) : false;
 
-      // If browser AudioContext is blocked/headless, run timed visual + synthetic lip-sync envelope
-      if (!isRunning) {
-        activeSentenceRef.current = sentenceText;
-        playbackDurationRef.current = durationSec;
-        synthStartMsRef.current = performance.now();
-        synthWordPulseRef.current = 1;
-        synthActiveRef.current = true;
-        isPlayingRef.current = true;
-        onAudioStart?.();
+      // Primary path: Web Audio API 3-band studio DSP + real-time FFT formant lip-sync
+      if (ctx && lowShelfRef.current && isRunning) {
+        try {
+          const cloned = arrayBuffer.slice(0);
+          const audioBuffer = await ctx.decodeAudioData(cloned);
+          const durationSec = Math.max(0.25, audioBuffer.duration / speed);
 
-        return new Promise<void>((resolve) => {
-          let settled = false;
-          let timerId = 0;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timerId);
-            if (cancelPendingSpeechRef.current === finish) {
-              cancelPendingSpeechRef.current = null;
+          const source = ctx.createBufferSource();
+          source.buffer = audioBuffer;
+          source.playbackRate.value = speed;
+          source.connect(lowShelfRef.current);
+
+          activeSourceRef.current = source;
+          activeSentenceRef.current = sentenceText;
+          playbackStartTimeRef.current = ctx.currentTime;
+          playbackDurationRef.current = durationSec;
+          isPlayingRef.current = true;
+          synthActiveRef.current = false;
+
+          return new Promise<void>((resolve) => {
+            let settled = false;
+            const finish = () => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(safetyTimer);
+              if (cancelPendingSpeechRef.current === finish) {
+                cancelPendingSpeechRef.current = null;
+              }
+              if (activeSourceRef.current === source) {
+                activeSourceRef.current = null;
+                isPlayingRef.current = false;
+                activeSentenceRef.current = '';
+                resetFrame();
+              }
+              resolve();
+            };
+
+            cancelPendingSpeechRef.current = finish;
+            const safetyTimer = window.setTimeout(finish, Math.round(durationSec * 1000) + 950);
+            source.onended = finish;
+
+            try {
+              onAudioStart?.();
+              source.start(0);
+            } catch {
+              finish();
             }
-            synthActiveRef.current = false;
-            isPlayingRef.current = false;
-            activeSentenceRef.current = '';
-            resetFrame();
-            resolve();
-          };
-          cancelPendingSpeechRef.current = finish;
-          timerId = window.setTimeout(finish, Math.round(durationSec * 1000));
-        });
+          });
+        } catch {
+          // Fall through to HTMLAudioElement Blob playback
+        }
       }
 
-      const source = ctx.createBufferSource();
-      source.buffer = audioBuffer;
-      source.playbackRate.value = speed;
-      source.connect(lowShelfRef.current);
-
-      activeSourceRef.current = source;
+      // Secondary audible path: HTMLAudioElement Blob playback so WAV audio STILL plays audibly
+      // even if Web AudioContext was suspended or decoding differed across browsers
+      const estimatedDurationSec = Math.max(1.2, sentenceText.length * 0.068);
       activeSentenceRef.current = sentenceText;
-      playbackStartTimeRef.current = ctx.currentTime;
-      playbackDurationRef.current = durationSec;
+      playbackDurationRef.current = estimatedDurationSec;
+      synthStartMsRef.current = performance.now();
+      synthWordPulseRef.current = 1;
+      synthActiveRef.current = true;
       isPlayingRef.current = true;
-      synthActiveRef.current = false;
 
       return new Promise<void>((resolve) => {
         let settled = false;
+        let timerId = 0;
+
         const finish = () => {
           if (settled) return;
           settled = true;
-          window.clearTimeout(safetyTimer);
+          window.clearTimeout(timerId);
           if (cancelPendingSpeechRef.current === finish) {
             cancelPendingSpeechRef.current = null;
           }
-          if (activeSourceRef.current === source) {
-            activeSourceRef.current = null;
-            isPlayingRef.current = false;
-            activeSentenceRef.current = '';
-            resetFrame();
-          }
+          cleanupHtmlAudio();
+          synthActiveRef.current = false;
+          isPlayingRef.current = false;
+          activeSentenceRef.current = '';
+          resetFrame();
           resolve();
         };
 
         cancelPendingSpeechRef.current = finish;
-        const safetyTimer = window.setTimeout(finish, Math.round(durationSec * 1000) + 900);
-
-        source.onended = finish;
 
         try {
+          const blob = new Blob([arrayBuffer], { type: 'audio/wav' });
+          const objectUrl = URL.createObjectURL(blob);
+          const audio = new Audio(objectUrl);
+          audio.playbackRate = Math.min(1.5, Math.max(0.7, speed));
+          audio.muted = isMutedRef.current;
+          activeHtmlAudioRef.current = audio;
+          activeHtmlAudioUrlRef.current = objectUrl;
+
+          audio.onloadedmetadata = () => {
+            if (Number.isFinite(audio.duration) && audio.duration > 0) {
+              playbackDurationRef.current = audio.duration / audio.playbackRate;
+            }
+          };
+          audio.onended = finish;
+          audio.onerror = () => {
+            // Keep brief visual caption pace if headless browser has no audio sink
+            timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000));
+          };
+
           onAudioStart?.();
-          source.start(0);
+          timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000) + 4500);
+
+          const playPromise = audio.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(() => {
+              // Autoplay blocked or headless audio sink: run timed caption + lip-sync envelope
+              window.clearTimeout(timerId);
+              timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000));
+            });
+          }
         } catch {
-          finish();
+          onAudioStart?.();
+          timerId = window.setTimeout(finish, Math.round(estimatedDurationSec * 1000));
         }
       });
     },
-    [ensureDspChain, resetFrame, safeResumeContext],
+    [cleanupHtmlAudio, ensureDspChain, resetFrame, safeResumeContext],
   );
 
   const playBrowserSpeech = useCallback(
@@ -328,9 +404,12 @@ export function useLipSync(initialMuted = false) {
       utterance.volume = isMutedRef.current ? 0 : 1;
 
       const voices = window.speechSynthesis.getVoices();
-      const faVoice = voices.find((v) => v.lang.toLowerCase().startsWith('fa'));
+      const faVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith('fa')) ||
+        voices.find((v) => v.lang.toLowerCase().startsWith('ar'));
       if (faVoice) {
         utterance.voice = faVoice;
+        utterance.lang = faVoice.lang;
       }
 
       activeSentenceRef.current = sentenceText;
@@ -343,6 +422,7 @@ export function useLipSync(initialMuted = false) {
       return new Promise<void>((resolve) => {
         let settled = false;
         let minPaceTimer: number | null = null;
+        let didStart = false;
         const estimatedMs = Math.min(7200, Math.max(2200, sentenceText.length * 52));
 
         const finish = () => {
@@ -355,6 +435,8 @@ export function useLipSync(initialMuted = false) {
             window.clearTimeout(minPaceTimer);
             minPaceTimer = null;
           }
+          window.clearTimeout(noStartFallback);
+          window.clearTimeout(safetyTimeout);
           synthActiveRef.current = false;
           isPlayingRef.current = false;
           activeSentenceRef.current = '';
@@ -375,10 +457,19 @@ export function useLipSync(initialMuted = false) {
 
         const safetyTimeout = window.setTimeout(
           finish,
-          Math.min(16000, Math.max(2800, sentenceText.length * 130)),
+          Math.min(16000, Math.max(3200, sentenceText.length * 135)),
         );
 
+        // If browser has no OS TTS engine (e.g. headless Linux), smoothly finish at natural reading pace
+        const noStartFallback = window.setTimeout(() => {
+          if (!didStart) {
+            minPaceTimer = window.setTimeout(finish, Math.max(1000, estimatedMs - 550));
+          }
+        }, 550);
+
         utterance.onstart = () => {
+          didStart = true;
+          window.clearTimeout(noStartFallback);
           synthStartMsRef.current = performance.now();
           onAudioStart?.();
         };
@@ -396,12 +487,8 @@ export function useLipSync(initialMuted = false) {
 
         onAudioStart?.();
         try {
-          if (voices.length === 0) {
-            window.clearTimeout(safetyTimeout);
-            minPaceTimer = window.setTimeout(finish, estimatedMs);
-          } else {
-            window.speechSynthesis.speak(utterance);
-          }
+          // ALWAYS invoke speechSynthesis.speak even if getVoices() hasn't populated synchronously yet
+          window.speechSynthesis.speak(utterance);
         } catch {
           window.clearTimeout(safetyTimeout);
           minPaceTimer = window.setTimeout(finish, estimatedMs);
@@ -434,7 +521,7 @@ export function useLipSync(initialMuted = false) {
       return out;
     }
 
-    // Synthetic browser SpeechSynthesis fallback vowel oscillator
+    // Synthetic vowel oscillator for HTMLAudioElement & browser SpeechSynthesis paths
     if (synthActiveRef.current) {
       const elapsedSec = (performance.now() - synthStartMsRef.current) / 1000;
       const progress = Math.min(1, elapsedSec / Math.max(0.4, playbackDurationRef.current));

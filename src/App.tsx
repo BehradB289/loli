@@ -62,8 +62,8 @@ const DEFAULT_ITEMS: ShowcaseItem[] = [
       'حفاظت کامل از کلیدهای دسترسی در سمت سرور',
       'اتصال مستقیم به مدل‌های زبانی پیشرفته',
     ],
-    accentColor: '#f59e0b',
-    cameraYaw: -0.24,
+    accentColor: '#fb7185',
+    cameraYaw: 0.24,
     autoPrompt: 'این آیتم اول یعنی هوش مصنوعی ابری پرسرعت رو به زبان ساده و جذاب برای بازدیدکننده معرفی کن.',
   },
 ];
@@ -77,7 +77,7 @@ export default function App() {
   const [character, setCharacter] = useState<CharacterConfig>(DEFAULT_CHARACTER);
   const [items, setItems] = useState<ShowcaseItem[]>(DEFAULT_ITEMS);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [cameraMode, setCameraMode] = useState<CameraMode>('portrait');
+  const [cameraMode, setCameraMode] = useState<CameraMode>('upper-body');
   const [isMuted, setIsMuted] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [isGreetingBoost, setIsGreetingBoost] = useState(false);
@@ -369,27 +369,29 @@ export default function App() {
       data-status={presenterStatus}
       data-avatar-status={avatarStatus}
       style={{ '--item-accent': activeItem.accentColor } as React.CSSProperties}
-      className="relative h-dvh w-screen overflow-hidden select-none bg-[#050507] text-zinc-100"
+      className="relative h-dvh w-screen overflow-hidden select-none bg-[#120e17] text-zinc-100"
     >
-      {/* Full-Viewport Obsidian 3D Cat-Girl VRM Stage */}
+      {/* Full-Viewport Cozy Twilight 3D Cat-Girl VRM Stage */}
       <Scene3D
         cameraMode={cameraMode}
         accentColor={activeItem.accentColor}
         activeGlanceToken={activeGlanceToken}
         activeCameraYaw={activeItem.cameraYaw}
         isGreetingBoost={isGreetingBoost}
+        isSpeaking={speech.isSpeaking}
+        isThinking={isThinking}
         sampleLipSync={lipSync.sampleLipSync}
         onHeadTouch={handleHeadTouch}
         onAvatarStatusChange={setAvatarStatus}
       />
 
-      {/* Ambient Subtle Focal Vignette */}
+      {/* Ambient Warm Twilight Vignette */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 z-[1]"
         style={{
           background:
-            'radial-gradient(circle at 42% 45%, transparent 32%, rgba(3, 3, 5, 0.56) 100%)',
+            'radial-gradient(circle at 44% 44%, transparent 38%, rgba(12, 8, 16, 0.48) 100%)',
         }}
       />
 

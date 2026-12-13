@@ -30,6 +30,47 @@ function methodNotAllowed(): Response {
   });
 }
 
+async function handleHealth(request: Request, env: WorkerEnv): Promise<Response> {
+  let knowledgeChunks = 0;
+  let itemsCount = 0;
+  if (env.ASSETS) {
+    try {
+      const [kRes, iRes] = await Promise.all([
+        env.ASSETS.fetch(new Request(new URL('/knowledge-index.json', request.url))),
+        env.ASSETS.fetch(new Request(new URL('/items.json', request.url))),
+      ]);
+      if (kRes.ok) {
+        const kData = (await kRes.json()) as { totalChunks?: number; chunks?: unknown[] };
+        knowledgeChunks = kData.totalChunks ?? kData.chunks?.length ?? 0;
+      }
+      if (iRes.ok) {
+        const iData = (await iRes.json()) as unknown[];
+        itemsCount = Array.isArray(iData) ? iData.length : 0;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return new Response(
+    JSON.stringify({
+      ok: true,
+      hasLlmKey: Boolean(env.LLM_API_KEY?.trim() && env.LLM_API_KEY.trim() !== 'YOUR_LLM_API_KEY'),
+      hasGeminiKey: Boolean(env.GEMINI_API_KEY?.trim() && env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'),
+      hasAssets: Boolean(env.ASSETS),
+      knowledgeChunks,
+      itemsCount,
+    }),
+    {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      },
+    },
+  );
+}
+
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
@@ -54,10 +95,7 @@ export default {
     }
 
     if (pathname === '/api/health') {
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json; charset=utf-8' },
-      });
+      return handleHealth(request, env);
     }
 
     if (env.ASSETS) {

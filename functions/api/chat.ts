@@ -26,6 +26,7 @@ interface PagesContext {
 
 const DEFAULT_LLM_BASE_URL = 'http://16.192.220.89:20128/v1';
 const DEFAULT_LLM_MODEL = 'b2-reader-combo';
+const GEMINI_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -41,7 +42,7 @@ async function loadStaticJson<T>(ctx: PagesContext, assetPath: string, fallback:
   try {
     if (!ctx.env.ASSETS) return fallback;
     const url = new URL(assetPath, ctx.request.url);
-    const res = await ctx.env.ASSETS.fetch(url);
+    const res = await ctx.env.ASSETS.fetch(new Request(url));
     if (!res.ok) return fallback;
     return (await res.json()) as T;
   } catch {
@@ -67,7 +68,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return jsonResponse({ error: 'بدنه درخواست نامعتبر است.' }, 400);
   }
 
-  const rawMessage = typeof body.message === 'string' ? body.message.trim() : '';
+  const rawMessage = typeof body.message === 'string' ? body.message.trim().slice(0, 2000) : '';
   if (!rawMessage) {
     return jsonResponse({ error: 'پیام کاربر خالی است.' }, 400);
   }
@@ -138,22 +139,23 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             turn.content.trim().length > 0,
         )
         .slice(-6)
+        .map((t) => ({ role: t.role, content: t.content.slice(0, 1000) }))
     : [];
 
   const llmBaseUrl = (context.env.LLM_BASE_URL || DEFAULT_LLM_BASE_URL).replace(/\/$/, '');
   const llmApiKey = context.env.LLM_API_KEY?.trim();
+  const hasLlmKey = Boolean(llmApiKey && llmApiKey !== 'YOUR_LLM_API_KEY');
   const llmModel = context.env.LLM_MODEL || DEFAULT_LLM_MODEL;
+  const geminiKey = context.env.GEMINI_API_KEY?.trim();
+  const hasGeminiKey = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
 
-  const fallbackReply = sanitizeForTTS(
-    character.fallbackReply ||
-      'الان ارتباطم با سرور اطلاعات قطع شد. لطفاً چند لحظه دیگه دوباره امتحان کن.',
-  );
+  let lastDiagnostic = '';
 
   // 1. Primary External 9Router OpenAI-Compatible LLM Brain
-  if (llmApiKey) {
+  if (hasLlmKey && llmApiKey) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 22000);
+      const timeout = setTimeout(() => controller.abort(), 16000);
       const upstream = await fetch(`${llmBaseUrl}/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
@@ -185,63 +187,87 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
             reply: structured.reply,
             suggestions: structured.suggestions,
             sources,
+            provider: '9router',
           });
         }
+        lastDiagnostic = 'LLM_EMPTY_REPLY';
+      } else {
+        lastDiagnostic = `LLM_HTTP_${upstream.status}`;
       }
     } catch {
-      // Fall through to Gemini fallback if configured
+      lastDiagnostic = 'LLM_NETWORK_ERROR';
     }
   }
 
-  // 2. Server-side Gemini Fallback if GEMINI_API_KEY is available
-  const geminiKey = context.env.GEMINI_API_KEY?.trim();
-  if (geminiKey) {
-    try {
-      const contents = [
-        ...safeHistory.map((turn) => ({
-          role: turn.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: turn.content }],
-        })),
-        { role: 'user', parts: [{ text: rawMessage }] },
-      ];
+  // 2. Server-side Gemini Fallback Cascade (gemini-4-hydrogen -> gemini-3.5-flash-lite -> gemini-2.5-flash)
+  if (hasGeminiKey && geminiKey) {
+    const contents = [
+      ...safeHistory.map((turn) => ({
+        role: turn.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: turn.content }],
+      })),
+      { role: 'user', parts: [{ text: rawMessage }] },
+    ];
 
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            systemInstruction: { parts: [{ text: systemPrompt }] },
-            contents,
-            generationConfig: {
-              responseMimeType: 'application/json',
-            },
-          }),
-        },
-      );
+    for (const model of GEMINI_CHAT_MODELS) {
+      try {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              contents,
+              generationConfig: {
+                responseMimeType: 'application/json',
+              },
+            }),
+          },
+        );
 
-      if (res.ok) {
-        const data = (await res.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
-        if (structured.reply) {
-          return jsonResponse({
-            reply: structured.reply,
-            suggestions: structured.suggestions,
-            sources,
-          });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
+          if (structured.reply) {
+            return jsonResponse({
+              reply: structured.reply,
+              suggestions: structured.suggestions,
+              sources,
+              provider: model,
+            });
+          }
+          lastDiagnostic = `GEMINI_EMPTY_${model}`;
+        } else {
+          lastDiagnostic = `GEMINI_HTTP_${res.status}_${model}`;
+          if (res.status === 401 || res.status === 403) break;
         }
+      } catch {
+        lastDiagnostic = `GEMINI_NETWORK_${model}`;
       }
-    } catch {
-      // Fall through to clean error fallback
     }
+  }
+
+  if (!hasLlmKey && !hasGeminiKey) {
+    return jsonResponse({
+      reply:
+        'کلید دسترسی هوش مصنوعی در تنظیمات سرور کلادفلر ثبت نشده است. لطفاً کلید جمینای یا سرور مدل زبانی را در بخش متغیرهای محیطی کلادفلر وارد کنید.',
+      suggestions: buildFallbackSuggestions(items, activeItem?.id),
+      sources,
+      diagnosticCode: 'MISSING_API_KEYS',
+    });
   }
 
   return jsonResponse({
-    reply: fallbackReply,
+    reply: sanitizeForTTS(
+      character.fallbackReply ||
+        'الان ارتباطم با سرور مدل زبانی موقتاً برقرار نشد. لطفاً کلیدهای محیطی سرور رو بررسی کن و دوباره امتحان کن.',
+    ),
     suggestions: buildFallbackSuggestions(items, activeItem?.id),
     sources,
+    diagnosticCode: lastDiagnostic || 'UPSTREAM_FAILED',
   });
 }
