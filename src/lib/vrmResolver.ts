@@ -13,12 +13,20 @@ export interface ExpressionLookupResult {
 export interface VrmAxisParity {
   /** +1 for VRM 1.0 (faces +Z locally), -1 for VRM 0.x (faces -Z locally, rotated 180° on root). */
   forwardSign: 1 | -1;
-  /** Multiply desired downward head/neck pitch by this value. */
+  /** Multiply desired downward head/neck/spine pitch by this value. */
   pitchDownSign: 1 | -1;
-  /** Multiply desired screen-clockwise head roll (tilting head toward viewer's right) by this value. */
+  /** Multiply desired screen-clockwise roll (tilting top toward viewer's right) by this value. */
   rollRightSign: 1 | -1;
-  /** Multiply desired forward arm swing (rotation.x) by this value. */
+  /**
+   * Multiply desired forward swing (rotation.x in XYZ Euler) of a downward-hanging arm.
+   * Since Three.js XYZ Euler applies R_z first (lowering arm to -Y) then R_x around +X:
+   * R_x(+θ)*(0,-1,0) = (0, -cosθ, -sinθ) -> moves toward -Z (VRM 0.x forward = +1, VRM 1.0 forward = -1).
+   */
   armForwardSign: 1 | -1;
+  /** Multiply desired forward leg lift (rotation.x) of downward-hanging upperLeg. */
+  legForwardSign: 1 | -1;
+  /** Multiply desired anatomical backward knee bend (rotation.x) of lowerLeg (ALWAYS bends backward). */
+  kneeBendBackSign: 1 | -1;
   /** Anatomical forward elbow bend sign for left lower arm (rotation.y). */
   elbowForwardLeft: -1;
   /** Anatomical forward elbow bend sign for right lower arm (rotation.y). */
@@ -55,39 +63,38 @@ export const RAW_BONE_CANDIDATES = {
   rightUpperLeg: ['J_Bip_R_UpperLeg', 'RightUpperLeg', 'rightUpperLeg'],
   leftLowerLeg: ['J_Bip_L_LowerLeg', 'LeftLowerLeg', 'leftLowerLeg'],
   rightLowerLeg: ['J_Bip_R_LowerLeg', 'RightLowerLeg', 'rightLowerLeg'],
+  leftFoot: ['J_Bip_L_Foot', 'LeftFoot', 'leftFoot'],
+  rightFoot: ['J_Bip_R_Foot', 'RightFoot', 'rightFoot'],
 } as const;
 
 /**
- * Compute consistent Euler axis signs for both VRM 0.x (faces -Z before rotateVRM0)
- * and VRM 1.0 (faces +Z natively) so pitch, roll, forward arm swing, and elbow flexion
- * are never inverted regardless of model specification version.
+ * Compute consistent Euler ('XYZ') axis signs for both VRM 0.x (faces -Z before rotateVRM0)
+ * and VRM 1.0 (faces +Z natively) so head pitch, roll, arm forward swing, leg stride,
+ * knee flexion, and elbow flexion are 100% anatomically accurate on every model.
  */
 export function computeVrmAxisParity(isVrm0: boolean): VrmAxisParity {
   if (isVrm0) {
-    // Model local forward is -Z, rotated 180deg around Y by VRMUtils.rotateVRM0.
-    // +X is model-right (world-left), +Z is model-back (world-back).
-    // Around +X: positive rotation pitches nose (-Z) UP -> downward pitch needs -1.
-    // Around +Z: positive rotation tilts head (+Y) toward -X (world-right) -> rollRightSign = +1.
-    // Arm forward swing toward -Z around +X needs negative rotation.x -> armForwardSign = -1.
+    // Model local forward = -Z. Downward limb (0, -1, 0) rotated by R_x(+θ) gives (0, -cosθ, -sinθ) = forward (-Z)!
     return {
       forwardSign: -1,
       pitchDownSign: -1,
       rollRightSign: 1,
-      armForwardSign: -1,
+      armForwardSign: 1,
+      legForwardSign: 1,
+      kneeBendBackSign: -1,
       elbowForwardLeft: -1,
       elbowForwardRight: 1,
     };
   }
 
-  // VRM 1.0: model faces +Z natively. +X is model-left (world-right), +Z is model-forward.
-  // Around +X: positive rotation pitches nose (+Z) DOWN -> pitchDownSign = +1.
-  // Around +Z: positive rotation tilts head (+Y) toward -X (world-left) -> rollRightSign = -1.
-  // Arm forward swing toward +Z around +X needs positive rotation.x -> armForwardSign = +1.
+  // VRM 1.0: model faces +Z natively. Downward limb (0, -1, 0) rotated by R_x(-θ) gives (0, -cosθ, +sinθ) = forward (+Z)!
   return {
     forwardSign: 1,
     pitchDownSign: 1,
     rollRightSign: -1,
-    armForwardSign: 1,
+    armForwardSign: -1,
+    legForwardSign: -1,
+    kneeBendBackSign: 1,
     elbowForwardLeft: -1,
     elbowForwardRight: 1,
   };
@@ -139,10 +146,10 @@ export function computeRelaxedArmSign(lowerArmLocalX: number | undefined, isLeft
   return isLeft ? -1 : 1;
 }
 
-/** Attenuate happy smile weight when mouth opens wide so blendshapes never over-stack or distort lips. */
+/** Attenuate happy smile weight strongly when mouth opens so smile morphs never stack onto lip visemes. */
 export function computeAttenuatedHappy(baseHappy: number, aaWeight: number, ohWeight: number): number {
-  const openFactor = Math.min(1, Math.max(aaWeight, ohWeight * 0.85));
-  return Math.max(0, Math.min(1, baseHappy * (1 - openFactor * 0.55)));
+  const openFactor = Math.min(1, (aaWeight + ohWeight) * 1.9);
+  return Math.max(0, Math.min(1, baseHappy * (1 - openFactor * 0.78)));
 }
 
 /** Compute generous camera distance from actual avatar bounding height & vertical FOV. */
@@ -154,8 +161,6 @@ export function computeSpaciousCameraDistance(
   const safeHeight = Math.max(0.55, Math.min(2.4, modelHeight || 1.45));
   const halfFovRad = ((fovDeg || 32) * Math.PI) / 360;
   const tanHalf = Math.tan(halfFovRad);
-  // Full stage ('upper-body'): avatar fills ~56% of frame height with generous room to roam & ears visible
-  // Medium shot ('portrait'): comfortable bust/half-body framing (~34% closer, never jammed in lens)
   const fillRatio = mode === 'portrait' ? 0.84 : 0.56;
   const visibleHeight = safeHeight / fillRatio;
   const distance = visibleHeight / (2 * tanHalf);

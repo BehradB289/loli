@@ -94,10 +94,17 @@ export interface LipSyncFrame {
   jaw: number;
   funnel: number;
   wide: number;
+  aa: number;
+  oh: number;
+  ou: number;
+  ee: number;
+  ih: number;
   closure: number;
   energy: number;
   bands: [number, number, number, number, number];
 }
+
+export type AvatarAction = 'walk' | 'dance' | 'wave' | 'spin';
 
 export type CameraMode = 'portrait' | 'upper-body';
 

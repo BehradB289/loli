@@ -4,7 +4,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { AvatarLoadStatus, CameraMode, LipSyncFrame } from '../types/presenter';
 import { computeSpaciousCameraDistance } from '../lib/vrmResolver';
-import { AvatarHead, type FramingMetrics } from './AvatarHead';
+import { AvatarHead, type ActionCommand, type FramingMetrics } from './AvatarHead';
 
 interface Scene3DProps {
   cameraMode: CameraMode;
@@ -14,6 +14,7 @@ interface Scene3DProps {
   isGreetingBoost: boolean;
   isSpeaking: boolean;
   isThinking: boolean;
+  actionCommand: ActionCommand | null;
   sampleLipSync: () => LipSyncFrame;
   onHeadTouch: () => void;
   onAvatarStatusChange: (status: AvatarLoadStatus) => void;
@@ -412,6 +413,7 @@ export function Scene3D({
   isGreetingBoost,
   isSpeaking,
   isThinking,
+  actionCommand,
   sampleLipSync,
   onHeadTouch,
   onAvatarStatusChange,
@@ -493,6 +495,7 @@ export function Scene3D({
           isGreetingBoost={isGreetingBoost}
           isSpeaking={isSpeaking}
           isThinking={isThinking}
+          actionCommand={actionCommand}
           onHeadTouch={onHeadTouch}
           onStatusChange={onAvatarStatusChange}
           onFramingReady={handleFramingReady}

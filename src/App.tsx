@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AudioLines, Box } from 'lucide-react';
 import type {
+  AvatarAction,
   AvatarLoadStatus,
   CameraMode,
   CharacterConfig,
@@ -15,7 +16,9 @@ import { useLipSync } from './hooks/useLipSync';
 import { useSpeechQueue } from './hooks/useSpeechQueue';
 import { useVoiceInput } from './hooks/useVoiceInput';
 import { Scene3D } from './components/Scene3D';
+import type { ActionCommand } from './components/AvatarHead';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
+import { StageActionBar } from './components/StageActionBar';
 import { ShowcaseCard } from './components/ShowcaseCard';
 import { CaptionOverlay } from './components/CaptionOverlay';
 import { ChatDock } from './components/ChatDock';
@@ -86,6 +89,32 @@ export default function App() {
   const [isAutoTourActive, setIsAutoTourActive] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [history, setHistory] = useState<ChatTurn[]>([]);
+  const [actionCommand, setActionCommand] = useState<ActionCommand | null>(null);
+  const [activeAction, setActiveAction] = useState<AvatarAction | null>(null);
+  const actionHighlightTimerRef = useRef<number | null>(null);
+  const [isShowcaseOpen, setIsShowcaseOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('luna_showcase_open');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // Ignore private-mode storage errors
+    }
+    return true;
+  });
+
+  const handleToggleShowcase = useCallback(() => {
+    setIsShowcaseOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('luna_showcase_open', next ? '1' : '0');
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  }, []);
 
   // Support ?autostart=1 to enter main stage immediately for automated verification
   const [showWelcomeCurtain, setShowWelcomeCurtain] = useState(() => {
@@ -357,6 +386,31 @@ export default function App() {
     speech.interruptSpeech();
   }, [cancelInFlightChat, speech, stopAutoTour]);
 
+  const handleTriggerAction = useCallback((action: AvatarAction) => {
+    setActionCommand((prev) => ({ action, token: (prev?.token ?? 0) + 1 }));
+    setActiveAction(action);
+    if (actionHighlightTimerRef.current !== null) {
+      window.clearTimeout(actionHighlightTimerRef.current);
+    }
+    const highlightMs: Record<AvatarAction, number> = {
+      walk: 3600,
+      dance: 6800,
+      wave: 3200,
+      spin: 2200,
+    };
+    actionHighlightTimerRef.current = window.setTimeout(() => {
+      setActiveAction(null);
+    }, highlightMs[action]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (actionHighlightTimerRef.current !== null) {
+        window.clearTimeout(actionHighlightTimerRef.current);
+      }
+    };
+  }, []);
+
   const presenterStatus: PresenterStatus = isThinking
     ? 'thinking'
     : speech.isSpeaking
@@ -380,6 +434,7 @@ export default function App() {
         isGreetingBoost={isGreetingBoost}
         isSpeaking={speech.isSpeaking}
         isThinking={isThinking}
+        actionCommand={actionCommand}
         sampleLipSync={lipSync.sampleLipSync}
         onHeadTouch={handleHeadTouch}
         onAvatarStatusChange={setAvatarStatus}
@@ -403,7 +458,10 @@ export default function App() {
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.28, ease: SILK_EASE }}
-            className="pointer-events-none fixed inset-0 z-10 flex items-start pt-24 md:pt-0 md:items-center justify-center md:pr-[380px] md:pb-20 px-4"
+            className={[
+              'pointer-events-none fixed inset-0 z-10 flex items-start pt-36 md:pt-0 md:items-center justify-center md:pb-20 px-4 transition-all duration-300',
+              isShowcaseOpen ? 'md:pr-[380px]' : 'md:pr-0',
+            ].join(' ')}
             data-testid="avatar-missing-badge"
           >
             <LiquidGlassPanel className="rounded-2xl px-5 py-3.5 max-w-md">
@@ -435,14 +493,22 @@ export default function App() {
         onToggleMute={handleToggleMute}
       />
 
-      {/* Right Floating Refractive Showcase Card */}
+      {/* Compact Left Stage Action Capsule (Walk, Dance, Wave, Spin) */}
+      <StageActionBar
+        activeAction={activeAction}
+        onTriggerAction={handleTriggerAction}
+      />
+
+      {/* Right Floating Refractive Showcase Card (Collapsible) */}
       <ShowcaseCard
         item={activeItem}
         index={activeIndex}
         total={items.length}
+        isOpen={isShowcaseOpen}
         isAutoTourActive={isAutoTourActive}
         isSpeaking={speech.isSpeaking}
         hasSuggestions={suggestions.length > 0}
+        onToggleOpen={handleToggleShowcase}
         onPrev={() => handleSelectItemIndex(activeIndex - 1)}
         onNext={() => handleSelectItemIndex(activeIndex + 1)}
         onIntroduce={handleIntroduceItem}
@@ -454,6 +520,7 @@ export default function App() {
         text={speech.currentCaption}
         isSpeaking={speech.isSpeaking}
         hasSuggestions={suggestions.length > 0}
+        isShowcaseOpen={isShowcaseOpen}
       />
 
       {/* Bottom Spatial Command Dock */}

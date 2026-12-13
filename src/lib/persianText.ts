@@ -135,6 +135,44 @@ export function splitPersianSentences(text: string, minLength = 16): string[] {
   return merged;
 }
 
+export interface VisemeWeights {
+  aa: number;
+  oh: number;
+  ou: number;
+  ee: number;
+  ih: number;
+  closure: number;
+}
+
+/**
+ * Hard anti-clipping viseme budget for VRM/VRoid/chibi models.
+ * Mouth morph targets are additive in VRM; capping the total sum to <= maxTotal
+ * guarantees the lower jaw never over-opens or clips through the chin/neck mesh.
+ */
+export function normalizeVisemeBudget(
+  raw: { aa: number; oh: number; ou: number; ee: number; ih: number },
+  maxTotal = 0.54,
+  maxSingle = 0.48,
+): { aa: number; oh: number; ou: number; ee: number; ih: number } {
+  let aa = Math.max(0, Math.min(maxSingle, raw.aa));
+  let oh = Math.max(0, Math.min(maxSingle, raw.oh));
+  let ou = Math.max(0, Math.min(maxSingle, raw.ou));
+  let ee = Math.max(0, Math.min(maxSingle, raw.ee));
+  let ih = Math.max(0, Math.min(maxSingle, raw.ih));
+
+  const total = aa + oh + ou + ee + ih;
+  if (total > maxTotal && total > 1e-5) {
+    const scale = maxTotal / total;
+    aa *= scale;
+    oh *= scale;
+    ou *= scale;
+    ee *= scale;
+    ih *= scale;
+  }
+
+  return { aa, oh, ou, ee, ih };
+}
+
 /** Estimate natural bilabial closure pulse (0..1) at normalized progress (0..1) through Persian text. */
 export function estimateBilabialClosure(sentence: string, progress01: number): number {
   if (!sentence || progress01 <= 0 || progress01 >= 1) return 0;
@@ -153,6 +191,118 @@ export function estimateBilabialClosure(sentence: string, progress01: number): n
     }
   }
   return 0;
+}
+
+interface PhonemeShape {
+  aa: number;
+  oh: number;
+  ou: number;
+  ee: number;
+  ih: number;
+  closure: number;
+}
+
+function classifyPersianChar(ch: string, prev: string, next: string): PhonemeShape {
+  // Pause / word break -> soft relaxed closure between words
+  if (ch === ' ' || ch === '\u200C' || ch === '،' || ch === ',' || ch === '.' || ch === '؟' || ch === '!' || ch === '؛') {
+    return { aa: 0, oh: 0, ou: 0, ee: 0, ih: 0, closure: 1 };
+  }
+  // Bilabial & labiodental closures (lips touch briefly: ب پ م ف)
+  if (ch === 'ب' || ch === 'پ' || ch === 'م' || ch === 'ف') {
+    return { aa: 0.04, oh: 0, ou: 0, ee: 0, ih: 0, closure: 0.95 };
+  }
+  // Long/open Persian 'â' / 'a' vowels
+  if (ch === 'آ' || ch === 'ا' || ch === 'أ' || ch === 'إ' || ch === 'ع') {
+    return { aa: 0.92, oh: 0.08, ou: 0, ee: 0, ih: 0, closure: 0 };
+  }
+  // Rounded 'u' / 'o' vowel (و inside/end of syllable) vs consonant 'v' at start of word
+  if (ch === 'و' || ch === 'ؤ') {
+    const isWordInitial = !prev || prev === ' ';
+    if (isWordInitial && next && next !== ' ') {
+      return { aa: 0.14, oh: 0.18, ou: 0.35, ee: 0, ih: 0, closure: 0.45 };
+    }
+    return { aa: 0.06, oh: 0.42, ou: 0.58, ee: 0, ih: 0, closure: 0 };
+  }
+  // Bright spread 'i' / 'y' vowel
+  if (ch === 'ی' || ch === 'ئ') {
+    return { aa: 0.05, oh: 0, ou: 0, ee: 0.32, ih: 0.65, closure: 0 };
+  }
+  // Final silent-he (-e) or breathy 'ه/ح' -> gentle mid-open 'e/a'
+  if (ch === 'ه' || ch === 'ح') {
+    const isFinal = !next || next === ' ' || next === '،' || next === '.';
+    return isFinal
+      ? { aa: 0.25, oh: 0, ou: 0, ee: 0.68, ih: 0.08, closure: 0 }
+      : { aa: 0.45, oh: 0.12, ou: 0, ee: 0.25, ih: 0, closure: 0.12 };
+  }
+  // Sibilants & dentals (س ش ز ژ ص ض چ ج ت د ط ظ) -> narrow spread 'ih/ee'
+  if ('سشزژصضچجتدثذطظ'.includes(ch)) {
+    return { aa: 0.12, oh: 0, ou: 0, ee: 0.24, ih: 0.48, closure: 0.35 };
+  }
+  // Velar/uvular/liquid consonants (ک گ ق خ غ ر ل ن) -> soft transitional 'a/e'
+  if ('کگقخغرلن'.includes(ch)) {
+    return { aa: 0.38, oh: 0.18, ou: 0, ee: 0.22, ih: 0.08, closure: 0.28 };
+  }
+  // Latin vowels fallback
+  const lower = ch.toLowerCase();
+  if (lower === 'a') return { aa: 0.9, oh: 0.08, ou: 0, ee: 0, ih: 0, closure: 0 };
+  if (lower === 'o') return { aa: 0.1, oh: 0.78, ou: 0.18, ee: 0, ih: 0, closure: 0 };
+  if (lower === 'u') return { aa: 0.04, oh: 0.22, ou: 0.74, ee: 0, ih: 0, closure: 0 };
+  if (lower === 'e') return { aa: 0.18, oh: 0, ou: 0, ee: 0.72, ih: 0.12, closure: 0 };
+  if (lower === 'i') return { aa: 0.06, oh: 0, ou: 0, ee: 0.26, ih: 0.68, closure: 0 };
+
+  return { aa: 0.32, oh: 0.12, ou: 0, ee: 0.2, ih: 0.1, closure: 0.25 };
+}
+
+/**
+ * Sample silky co-articulated Persian syllable viseme weights at progress [0..1].
+ * Smoothly blends neighboring characters with a smoothstep kernel so Persian
+ * syllables open, shape vowels (aa/oh/ou/ee/ih), and close naturally between words.
+ */
+export function samplePersianSyllableViseme(
+  sentence: string,
+  progress01: number,
+  audioAmplitude01 = 1,
+): VisemeWeights {
+  const amp = Math.max(0, Math.min(1, audioAmplitude01));
+  if (!sentence || amp < 0.02 || progress01 <= 0 || progress01 >= 1) {
+    return { aa: 0, oh: 0, ou: 0, ee: 0, ih: 0, closure: 1 };
+  }
+
+  const clean = normalizePersianText(sentence).replace(/\s+/g, ' ');
+  const len = clean.length;
+  if (len === 0) {
+    return { aa: 0, oh: 0, ou: 0, ee: 0, ih: 0, closure: 1 };
+  }
+
+  const pos = progress01 * (len - 1);
+  const idx0 = Math.max(0, Math.min(len - 1, Math.floor(pos)));
+  const idx1 = Math.min(len - 1, idx0 + 1);
+  const frac = pos - idx0;
+  // Smoothstep co-articulation blend between consecutive Persian phonemes
+  const blend = frac * frac * (3 - 2 * frac);
+
+  const s0 = classifyPersianChar(clean[idx0], clean[idx0 - 1] ?? '', clean[idx0 + 1] ?? '');
+  const s1 = classifyPersianChar(clean[idx1], clean[idx1 - 1] ?? '', clean[idx1 + 1] ?? '');
+
+  const lerp = (a: number, b: number) => a + (b - a) * blend;
+  const closure = lerp(s0.closure, s1.closure);
+
+  // Subtle syllable modulation wave so consonants & vowels breathe rhythmically (~5.2 syllables/sec feel)
+  const syllableBreath = 0.72 + 0.28 * Math.sin(pos * Math.PI * 0.9);
+  const openScale = amp * (1 - closure * 0.86) * syllableBreath * 0.54;
+
+  const normalized = normalizeVisemeBudget({
+    aa: lerp(s0.aa, s1.aa) * openScale,
+    oh: lerp(s0.oh, s1.oh) * openScale,
+    ou: lerp(s0.ou, s1.ou) * openScale,
+    ee: lerp(s0.ee, s1.ee) * openScale,
+    ih: lerp(s0.ih, s1.ih) * openScale,
+  });
+
+  return {
+    ...normalized,
+    closure,
+  };
 }
 
 /** Validate safe external or relative URLs (blocks javascript:, data:, vbscript:). */

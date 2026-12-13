@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
-import type { AvatarLoadStatus, LipSyncFrame } from '../types/presenter';
+import type { AvatarAction, AvatarLoadStatus, LipSyncFrame } from '../types/presenter';
+import { normalizeVisemeBudget } from '../lib/persianText';
 import {
   RAW_BONE_CANDIDATES,
   computeAttenuatedHappy,
@@ -16,6 +17,7 @@ import {
 import {
   createAutonomousAgentState,
   stepAutonomousAgent,
+  triggerAgentAction,
 } from '../lib/autonomousAgent';
 
 export interface FramingMetrics {
@@ -27,6 +29,11 @@ export interface FramingMetrics {
   modelHeight: number;
 }
 
+export interface ActionCommand {
+  action: AvatarAction;
+  token: number;
+}
+
 interface AvatarHeadProps {
   sampleLipSync: () => LipSyncFrame;
   activeGlanceToken: number;
@@ -34,6 +41,7 @@ interface AvatarHeadProps {
   isGreetingBoost: boolean;
   isSpeaking: boolean;
   isThinking: boolean;
+  actionCommand: ActionCommand | null;
   onHeadTouch: () => void;
   onStatusChange: (status: AvatarLoadStatus) => void;
   onFramingReady: (metrics: FramingMetrics) => void;
@@ -55,6 +63,10 @@ interface ResolvedBones {
   rightHand: THREE.Object3D | null;
   leftUpperLeg: THREE.Object3D | null;
   rightUpperLeg: THREE.Object3D | null;
+  leftLowerLeg: THREE.Object3D | null;
+  rightLowerLeg: THREE.Object3D | null;
+  leftFoot: THREE.Object3D | null;
+  rightFoot: THREE.Object3D | null;
 }
 
 interface MorphBinding {
@@ -71,7 +83,6 @@ async function probeBinaryAvatar(url: string): Promise<boolean> {
     const res = await fetch(url, { method: 'HEAD', cache: 'no-cache' });
     if (!res.ok) return false;
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    // Reject SPA HTML fallback responses
     if (contentType.includes('text/html')) return false;
     return true;
   } catch {
@@ -112,6 +123,7 @@ export function AvatarHead({
   isGreetingBoost,
   isSpeaking,
   isThinking,
+  actionCommand,
   onHeadTouch,
   onStatusChange,
   onFramingReady,
@@ -129,6 +141,8 @@ export function AvatarHead({
   const parityRef = useRef<VrmAxisParity>(computeVrmAxisParity(false));
   const modelHeightRef = useRef(1.45);
   const headBaseYRef = useRef(1.25);
+  const lastElapsedRef = useRef(0);
+  const lastActionTokenRef = useRef(0);
 
   const expressionBindingsRef = useRef<ExpressionLookupResult | null>(null);
   const morphMapRef = useRef<Map<string, MorphBinding[]>>(new Map());
@@ -161,7 +175,7 @@ export function AvatarHead({
   onStatusChangeRef.current = onStatusChange;
   onFramingReadyRef.current = onFramingReady;
 
-  // Track pointer across window with timestamp so Luna naturally switches between engaging & exploring
+  // Track pointer across window for natural engagement vs free exploration
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       pointerRef.current.x = (e.clientX / window.innerWidth) * 2 - 1;
@@ -172,12 +186,25 @@ export function AvatarHead({
     return () => window.removeEventListener('pointermove', onPointerMove);
   }, []);
 
-  // Trigger timed 1.9s curious glance toward the right showcase card whenever activeGlanceToken increments
+  // Trigger timed 1.9s curious glance toward the right showcase card
   useEffect(() => {
     if (activeGlanceToken > 0) {
       glanceUntilRef.current = performance.now() + 1900;
     }
   }, [activeGlanceToken]);
+
+  // Trigger full-body interactive stage actions (walk, dance, wave, spin)
+  useEffect(() => {
+    if (actionCommand && actionCommand.token > lastActionTokenRef.current) {
+      lastActionTokenRef.current = actionCommand.token;
+      triggerAgentAction(
+        agentStateRef.current,
+        actionCommand.action,
+        lastElapsedRef.current,
+        modelHeightRef.current,
+      );
+    }
+  }, [actionCommand]);
 
   // Strictly load /avatar.vrm first, then fallback /avatar.glb (zero procedural placeholder bust)
   useEffect(() => {
@@ -224,7 +251,6 @@ export function AvatarHead({
           VRMUtils.rotateVRM0(vrm);
         }
 
-        // Disable frustum culling on every mesh so cat ears, hair, and tail never clip
         const morphMap = new Map<string, MorphBinding[]>();
         const discoveredMorphKeys = new Set<string>();
 
@@ -245,7 +271,6 @@ export function AvatarHead({
           }
         });
 
-        // Auto-inspect VRM expressions + raw mesh morphTargetDictionary keys
         const discoveredExpressions: string[] = [];
         if (vrm?.expressionManager) {
           for (const expr of vrm.expressionManager.expressions) {
@@ -260,14 +285,7 @@ export function AvatarHead({
         expressionBindingsRef.current = bindings;
         morphMapRef.current = morphMap;
 
-        console.info('[Luna AvatarHead] Loaded:', avatarUrl, {
-          isVrm: Boolean(vrm),
-          metaVersion: vrm?.meta?.metaVersion ?? 'glb',
-          vrmExpressions: discoveredExpressions.length,
-          morphTargets: discoveredMorphKeys.size,
-        });
-
-        // Resolve humanoid or raw VRoid/Blender bones
+        // Resolve full-body humanoid or raw VRoid/Blender bones (including legs & feet for walking/dancing)
         const bones: ResolvedBones = {
           hips: findBone(vrm, root, 'hips', RAW_BONE_CANDIDATES.hips),
           head: findBone(vrm, root, 'head', RAW_BONE_CANDIDATES.head),
@@ -284,10 +302,14 @@ export function AvatarHead({
           rightHand: findBone(vrm, root, 'rightHand', RAW_BONE_CANDIDATES.rightHand),
           leftUpperLeg: findBone(vrm, root, 'leftUpperLeg', RAW_BONE_CANDIDATES.leftUpperLeg),
           rightUpperLeg: findBone(vrm, root, 'rightUpperLeg', RAW_BONE_CANDIDATES.rightUpperLeg),
+          leftLowerLeg: findBone(vrm, root, 'leftLowerLeg', RAW_BONE_CANDIDATES.leftLowerLeg),
+          rightLowerLeg: findBone(vrm, root, 'rightLowerLeg', RAW_BONE_CANDIDATES.rightLowerLeg),
+          leftFoot: findBone(vrm, root, 'leftFoot', RAW_BONE_CANDIDATES.leftFoot),
+          rightFoot: findBone(vrm, root, 'rightFoot', RAW_BONE_CANDIDATES.rightFoot),
         };
         bonesRef.current = bones;
 
-        // Dynamic T-pose elimination with exact VRM 0.x / 1.0 parity
+        // Dynamic T-pose elimination with mathematically verified VRM 0.x / 1.0 parity
         const leftSign = computeRelaxedArmSign(bones.leftLowerArm?.position.x, true);
         const rightSign = computeRelaxedArmSign(bones.rightLowerArm?.position.x, false);
         armSignRef.current = { left: leftSign, right: rightSign };
@@ -310,7 +332,6 @@ export function AvatarHead({
           bones.rightLowerArm.rotation.y = parity.elbowForwardRight * 0.22;
         }
 
-        // Bind lookAt to the UNROTATED world-space Object3D so VRM 0.x 180deg root rotation NEVER reverses gaze!
         if (vrm?.lookAt && lookAtTargetRef.current) {
           vrm.lookAt.target = lookAtTargetRef.current;
         }
@@ -380,7 +401,6 @@ export function AvatarHead({
     };
   }, []);
 
-  // Re-ensure lookAt target binding once ref mounts
   useEffect(() => {
     if (vrmRef.current?.lookAt && lookAtTargetRef.current) {
       vrmRef.current.lookAt.target = lookAtTargetRef.current;
@@ -426,6 +446,7 @@ export function AvatarHead({
   useFrame((state, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const elapsed = state.clock.getElapsedTime();
+    lastElapsedRef.current = elapsed;
     const nowMs = performance.now();
 
     const vrm = vrmRef.current;
@@ -436,23 +457,41 @@ export function AvatarHead({
     const sw = smoothWeightsRef.current;
     const parity = parityRef.current;
 
-    // 1. Silky critically-damped lip-sync smoothing
-    const targetAa = lip.jaw * 0.94;
-    const targetOh = lip.funnel * 0.82;
-    const targetOu = lip.funnel * 0.54;
-    const targetEe = lip.wide * 0.76;
-    const targetIh = lip.wide * 0.5;
+    // 1. Velvety-smooth, strictly normalized Persian syllable lip-sync (NEVER clips or over-opens!)
+    const mouthAttack = 13;
+    const mouthRelease = 16;
+    sw.aa = THREE.MathUtils.damp(sw.aa, lip.aa, lip.aa > sw.aa ? mouthAttack : mouthRelease, dt);
+    sw.oh = THREE.MathUtils.damp(sw.oh, lip.oh, lip.oh > sw.oh ? mouthAttack : mouthRelease, dt);
+    sw.ou = THREE.MathUtils.damp(sw.ou, lip.ou, lip.ou > sw.ou ? mouthAttack : mouthRelease, dt);
+    sw.ee = THREE.MathUtils.damp(sw.ee, lip.ee, lip.ee > sw.ee ? mouthAttack : mouthRelease, dt);
+    sw.ih = THREE.MathUtils.damp(sw.ih, lip.ih, lip.ih > sw.ih ? mouthAttack : mouthRelease, dt);
 
-    sw.aa = THREE.MathUtils.damp(sw.aa, targetAa, targetAa > sw.aa ? 20 : 24, dt);
-    sw.oh = THREE.MathUtils.damp(sw.oh, targetOh, targetOh > sw.oh ? 20 : 24, dt);
-    sw.ou = THREE.MathUtils.damp(sw.ou, targetOu, targetOu > sw.ou ? 20 : 24, dt);
-    sw.ee = THREE.MathUtils.damp(sw.ee, targetEe, targetEe > sw.ee ? 20 : 24, dt);
-    sw.ih = THREE.MathUtils.damp(sw.ih, targetIh, targetIh > sw.ih ? 20 : 24, dt);
+    // Final hard anti-clipping safety cap so additive VRM mouth morphs NEVER exceed 0.54 total
+    const safeMouth = normalizeVisemeBudget(sw, 0.54, 0.46);
 
-    // 2. Playful head-touch reaction & organic feline blinking
+    // 2. Autonomous Sentient Agent + Full-Body Walking & Dance Choreography
+    const ptr = pointerRef.current;
+    const pointerAgeSec = ptr.lastMovedMs > 0 ? (nowMs - ptr.lastMovedMs) / 1000 : 99;
+    const isGlancingAtCard = nowMs < glanceUntilRef.current;
     const isHeadTouched = nowMs < headTouchUntilRef.current;
-    const blinkState = blinkStateRef.current;
 
+    const pose = stepAutonomousAgent(agentStateRef.current, {
+      elapsed,
+      dt,
+      pointerX: ptr.x,
+      pointerY: ptr.y,
+      pointerAgeSec,
+      isSpeaking: isSpeaking || lip.isPlaying,
+      isThinking,
+      isGlancingAtCard,
+      isHeadTouched,
+      speechEnergy: lip.energy,
+      modelHeight: modelHeightRef.current,
+      cardYaw: activeCameraYaw,
+    });
+
+    // 3. Organic feline blinking + attenuated smile (never distorts mouth when speaking)
+    const blinkState = blinkStateRef.current;
     let targetBlink = 0;
     if (isHeadTouched) {
       targetBlink = 0.88;
@@ -477,72 +516,60 @@ export function AvatarHead({
       }
     }
 
-    sw.blinkL = THREE.MathUtils.damp(sw.blinkL, targetBlink, 26, dt);
-    sw.blinkR = THREE.MathUtils.damp(sw.blinkR, targetBlink, 26, dt);
+    sw.blinkL = THREE.MathUtils.damp(sw.blinkL, targetBlink, 24, dt);
+    sw.blinkR = THREE.MathUtils.damp(sw.blinkR, targetBlink, 24, dt);
 
-    const desiredBaseHappy = isHeadTouched ? 0.74 : isGreetingBoost ? 0.42 : 0.2;
-    const attenuatedHappy = computeAttenuatedHappy(desiredBaseHappy, sw.aa, sw.oh);
+    const baseHappy = Math.min(
+      0.74,
+      (isHeadTouched ? 0.7 : isGreetingBoost ? 0.36 : 0.18) + pose.emoteHappyBoost,
+    );
+    const attenuatedHappy = computeAttenuatedHappy(
+      baseHappy,
+      safeMouth.aa + safeMouth.ee * 0.5,
+      safeMouth.oh + safeMouth.ou * 0.6,
+    );
     sw.happy = THREE.MathUtils.damp(sw.happy, attenuatedHappy, 7, dt);
-    sw.relaxed = THREE.MathUtils.damp(sw.relaxed, isHeadTouched ? 0.34 : 0.12, 7, dt);
+    sw.relaxed = THREE.MathUtils.damp(
+      sw.relaxed,
+      Math.min(0.42, (isHeadTouched ? 0.32 : 0.1) + pose.emoteRelaxedBoost),
+      7,
+      dt,
+    );
 
-    applyExpressionWeight('aa', sw.aa);
-    applyExpressionWeight('oh', sw.oh);
-    applyExpressionWeight('ou', sw.ou);
-    applyExpressionWeight('ee', sw.ee);
-    applyExpressionWeight('ih', sw.ih);
+    applyExpressionWeight('aa', safeMouth.aa);
+    applyExpressionWeight('oh', safeMouth.oh);
+    applyExpressionWeight('ou', safeMouth.ou);
+    applyExpressionWeight('ee', safeMouth.ee);
+    applyExpressionWeight('ih', safeMouth.ih);
     applyExpressionWeight('blinkLeft', sw.blinkL);
     applyExpressionWeight('blinkRight', sw.blinkR);
     applyExpressionWeight('happy', sw.happy);
     applyExpressionWeight('relaxed', sw.relaxed);
 
-    // 3. Autonomous Sentient Agent Choreography (free roaming, curiosity gaze, expressive gestures)
-    const ptr = pointerRef.current;
-    const pointerAgeSec = ptr.lastMovedMs > 0 ? (nowMs - ptr.lastMovedMs) / 1000 : 99;
-    const isGlancingAtCard = nowMs < glanceUntilRef.current;
-
-    const pose = stepAutonomousAgent(agentStateRef.current, {
-      elapsed,
-      pointerX: ptr.x,
-      pointerY: ptr.y,
-      pointerAgeSec,
-      isSpeaking: isSpeaking || lip.isPlaying,
-      isThinking,
-      isGlancingAtCard,
-      isHeadTouched,
-      speechEnergy: lip.energy,
-      modelHeight: modelHeightRef.current,
-      cardYaw: activeCameraYaw,
-    });
-
-    // Smooth world-space stage roaming & turning (never snapped or robotic)
+    // 4. Smooth world-space walking position, bounce, and facing yaw
     if (moverGroupRef.current) {
       moverGroupRef.current.position.x = THREE.MathUtils.damp(
         moverGroupRef.current.position.x,
         pose.rootX,
-        1.6,
+        7,
         dt,
       );
       moverGroupRef.current.position.y = THREE.MathUtils.damp(
         moverGroupRef.current.position.y,
         pose.rootY,
-        3.2,
+        12,
         dt,
       );
       moverGroupRef.current.position.z = THREE.MathUtils.damp(
         moverGroupRef.current.position.z,
         pose.rootZ,
-        1.6,
+        7,
         dt,
       );
-      moverGroupRef.current.rotation.y = THREE.MathUtils.damp(
-        moverGroupRef.current.rotation.y,
-        pose.rootYaw,
-        2.4,
-        dt,
-      );
+      moverGroupRef.current.rotation.y = pose.rootYaw;
     }
 
-    // Eye-first lookAt in UNROTATED WORLD SPACE (eyes lead rapidly, head/neck/torso follow smoothly)
+    // World-space eye-first lookAt
     if (lookAtTargetRef.current) {
       const worldHeadX = moverGroupRef.current?.position.x ?? 0;
       const worldHeadY = headBaseYRef.current + (moverGroupRef.current?.position.y ?? 0);
@@ -551,62 +578,71 @@ export function AvatarHead({
       lookAtTargetRef.current.position.x = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.x,
         worldHeadX + pose.lookWorldX,
-        12,
+        11,
         dt,
       );
       lookAtTargetRef.current.position.y = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.y,
         worldHeadY + pose.lookWorldY,
-        12,
+        11,
         dt,
       );
       lookAtTargetRef.current.position.z = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.z,
         worldHeadZ + pose.lookWorldZ,
-        12,
+        11,
         dt,
       );
     }
 
-    // 4. Silky-smooth bone interpolation with exact VRM 0.x / 1.0 axis parity
+    // 5. Full-body silky bone interpolation with mathematically verified VRM 0.x / 1.0 parity
+    if (bones.hips) {
+      bones.hips.rotation.z = THREE.MathUtils.damp(
+        bones.hips.rotation.z,
+        parity.rollRightSign * pose.hipsRollRight,
+        7,
+        dt,
+      );
+    }
+
     if (bones.head) {
-      bones.head.rotation.y = THREE.MathUtils.damp(bones.head.rotation.y, pose.headYaw * 0.68, 4.8, dt);
+      bones.head.rotation.y = THREE.MathUtils.damp(bones.head.rotation.y, pose.headYaw * 0.68, 5, dt);
       bones.head.rotation.x = THREE.MathUtils.damp(
         bones.head.rotation.x,
         parity.pitchDownSign * pose.headPitchDown * 0.68,
-        5.2,
+        5.5,
         dt,
       );
       bones.head.rotation.z = THREE.MathUtils.damp(
         bones.head.rotation.z,
         parity.rollRightSign * pose.headRollRight,
-        5.5,
+        6,
         dt,
       );
     }
 
     if (bones.neck) {
-      bones.neck.rotation.y = THREE.MathUtils.damp(bones.neck.rotation.y, pose.headYaw * 0.32, 4.2, dt);
+      bones.neck.rotation.y = THREE.MathUtils.damp(bones.neck.rotation.y, pose.headYaw * 0.32, 4.5, dt);
       bones.neck.rotation.x = THREE.MathUtils.damp(
         bones.neck.rotation.x,
         parity.pitchDownSign * pose.headPitchDown * 0.32,
-        4.6,
+        5,
         dt,
       );
     }
 
     if (bones.spine) {
-      bones.spine.rotation.y = THREE.MathUtils.damp(bones.spine.rotation.y, pose.spineYaw, 3.0, dt);
+      bones.spine.rotation.y = THREE.MathUtils.damp(bones.spine.rotation.y, pose.spineYaw, 5, dt);
       bones.spine.rotation.x = THREE.MathUtils.damp(
         bones.spine.rotation.x,
         parity.pitchDownSign * pose.spinePitchDown,
-        3.6,
+        5,
         dt,
       );
       bones.spine.rotation.z = THREE.MathUtils.damp(
         bones.spine.rotation.z,
         parity.rollRightSign * pose.spineRollRight,
-        3.2,
+        5,
         dt,
       );
     }
@@ -615,7 +651,7 @@ export function AvatarHead({
       bones.chest.rotation.x = THREE.MathUtils.damp(
         bones.chest.rotation.x,
         parity.pitchDownSign * pose.chestPitchDown,
-        4.5,
+        5,
         dt,
       );
     }
@@ -626,13 +662,13 @@ export function AvatarHead({
       bones.leftUpperArm.rotation.z = THREE.MathUtils.damp(
         bones.leftUpperArm.rotation.z,
         leftSign * (1.14 - pose.leftArmLift),
-        4.5,
+        7,
         dt,
       );
       bones.leftUpperArm.rotation.x = THREE.MathUtils.damp(
         bones.leftUpperArm.rotation.x,
         parity.armForwardSign * pose.leftArmForward,
-        4.5,
+        7,
         dt,
       );
     }
@@ -641,13 +677,13 @@ export function AvatarHead({
       bones.rightUpperArm.rotation.z = THREE.MathUtils.damp(
         bones.rightUpperArm.rotation.z,
         rightSign * (1.14 - pose.rightArmLift),
-        4.5,
+        7,
         dt,
       );
       bones.rightUpperArm.rotation.x = THREE.MathUtils.damp(
         bones.rightUpperArm.rotation.x,
         parity.armForwardSign * pose.rightArmForward,
-        4.5,
+        7,
         dt,
       );
     }
@@ -655,14 +691,14 @@ export function AvatarHead({
     if (bones.leftLowerArm) {
       bones.leftLowerArm.rotation.z = THREE.MathUtils.damp(
         bones.leftLowerArm.rotation.z,
-        leftSign * 0.08,
-        5.0,
+        leftSign * (0.08 + pose.leftForearmTilt),
+        8,
         dt,
       );
       bones.leftLowerArm.rotation.y = THREE.MathUtils.damp(
         bones.leftLowerArm.rotation.y,
         parity.elbowForwardLeft * pose.leftElbowBend,
-        5.0,
+        8,
         dt,
       );
     }
@@ -670,36 +706,69 @@ export function AvatarHead({
     if (bones.rightLowerArm) {
       bones.rightLowerArm.rotation.z = THREE.MathUtils.damp(
         bones.rightLowerArm.rotation.z,
-        rightSign * 0.08,
-        5.0,
+        rightSign * (0.08 + pose.rightForearmTilt),
+        8,
         dt,
       );
       bones.rightLowerArm.rotation.y = THREE.MathUtils.damp(
         bones.rightLowerArm.rotation.y,
         parity.elbowForwardRight * pose.rightElbowBend,
-        5.0,
+        8,
         dt,
       );
     }
 
+    // Full bipedal walking & dance leg kinematics (upper legs, anatomical knees, ankles)
     if (bones.leftUpperLeg) {
       bones.leftUpperLeg.rotation.x = THREE.MathUtils.damp(
         bones.leftUpperLeg.rotation.x,
-        parity.pitchDownSign * pose.leftLegPitch,
-        3.2,
+        parity.legForwardSign * pose.leftLegForward,
+        9,
         dt,
       );
     }
     if (bones.rightUpperLeg) {
       bones.rightUpperLeg.rotation.x = THREE.MathUtils.damp(
         bones.rightUpperLeg.rotation.x,
-        parity.pitchDownSign * pose.rightLegPitch,
-        3.2,
+        parity.legForwardSign * pose.rightLegForward,
+        9,
+        dt,
+      );
+    }
+    if (bones.leftLowerLeg) {
+      bones.leftLowerLeg.rotation.x = THREE.MathUtils.damp(
+        bones.leftLowerLeg.rotation.x,
+        parity.kneeBendBackSign * pose.leftKneeBend,
+        10,
+        dt,
+      );
+    }
+    if (bones.rightLowerLeg) {
+      bones.rightLowerLeg.rotation.x = THREE.MathUtils.damp(
+        bones.rightLowerLeg.rotation.x,
+        parity.kneeBendBackSign * pose.rightKneeBend,
+        10,
+        dt,
+      );
+    }
+    if (bones.leftFoot) {
+      bones.leftFoot.rotation.x = THREE.MathUtils.damp(
+        bones.leftFoot.rotation.x,
+        parity.legForwardSign * pose.leftFootPitch,
+        9,
+        dt,
+      );
+    }
+    if (bones.rightFoot) {
+      bones.rightFoot.rotation.x = THREE.MathUtils.damp(
+        bones.rightFoot.rotation.x,
+        parity.legForwardSign * pose.rightFootPitch,
+        9,
         dt,
       );
     }
 
-    // 5. Update VRM SpringBone physics (cat ears, bangs, hair, tail) safely with clamped dt
+    // 6. Update VRM SpringBone physics (cat ears, bangs, hair, tail)
     if (vrm) {
       vrm.update(dt);
     }
@@ -713,13 +782,11 @@ export function AvatarHead({
 
   return (
     <group>
-      {/* World-space unrotated gaze target — immune to VRM 0.x 180° root flip */}
       <object3D ref={lookAtTargetRef} position={[0, 1.25, 2.4]} />
 
       {loadedRoot && (
         <group ref={moverGroupRef}>
           <primitive object={loadedRoot} />
-          {/* Head + cat-ear raycasting proxy moves smoothly with Luna */}
           <mesh
             position={headHitCenter}
             onPointerDown={handleHeadPointerDown}

@@ -2,10 +2,14 @@ import React, { useCallback, useState } from 'react';
 import { AnimatePresence, motion, useMotionValue, useSpring } from 'motion/react';
 import {
   AudioLines,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   ListVideo,
+  PanelRightClose,
+  PanelRightOpen,
   Square,
 } from 'lucide-react';
 import type { ShowcaseItem } from '../types/presenter';
@@ -19,9 +23,11 @@ interface ShowcaseCardProps {
   item: ShowcaseItem;
   index: number;
   total: number;
+  isOpen: boolean;
   isAutoTourActive: boolean;
   isSpeaking: boolean;
   hasSuggestions?: boolean;
+  onToggleOpen: () => void;
   onPrev: () => void;
   onNext: () => void;
   onIntroduce: (item: ShowcaseItem) => void;
@@ -32,9 +38,11 @@ export function ShowcaseCard({
   item,
   index,
   total,
+  isOpen,
   isAutoTourActive,
   isSpeaking,
   hasSuggestions = false,
+  onToggleOpen,
   onPrev,
   onNext,
   onIntroduce,
@@ -70,69 +78,139 @@ export function ShowcaseCard({
   const safeActionUrl = getSafeHref(item.actionUrl);
 
   return (
-    <motion.aside
+    <aside
       aria-label="کارت معرفی ویترین"
-      initial={{ x: 28, opacity: 0 }}
-      animate={{ x: 0, opacity: 1 }}
-      transition={{ ...SPATIAL_SPRING, delay: 0.28 }}
       className={[
-        'pointer-events-none fixed z-20 inset-x-3 md:inset-x-auto md:bottom-auto md:right-6 md:top-1/2 md:-translate-y-1/2 md:w-[365px] max-w-[94vw] mx-auto md:mx-0 transition-all duration-300',
+        'pointer-events-none fixed z-20 md:bottom-auto md:right-6 md:top-1/2 md:-translate-y-1/2 transition-all duration-300',
+        isOpen
+          ? 'inset-x-3 md:inset-x-auto md:w-[365px] max-w-[94vw] mx-auto md:mx-0'
+          : 'right-3 left-auto w-auto',
         hasSuggestions ? 'bottom-[178px]' : 'bottom-[138px]',
       ].join(' ')}
       style={{ perspective: 1200 }}
     >
-      <motion.div
-        style={{ rotateX, rotateY, transformStyle: 'preserve-3d' }}
-        onPointerMove={handleCardPointerMove}
-        onPointerLeave={handleCardPointerLeave}
-        className="pointer-events-auto"
-      >
-        <LiquidGlassPanel
-          reactive
-          className="rounded-[22px] md:rounded-[26px] p-3.5 md:p-6"
-          data-testid="showcase-card"
-        >
-          {/* Header Row: Category + Persian Counter + RTL Prev/Next Controls */}
-          <div className="flex items-center justify-between gap-2 mb-2.5 md:mb-4">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 rounded-full shrink-0"
-                style={{
-                  backgroundColor: item.accentColor,
-                  boxShadow: `0 0 10px ${item.accentColor}`,
-                }}
-              />
-              <span className="text-xs font-medium text-zinc-200 whitespace-nowrap truncate">
-                {item.badge}
-              </span>
-              <span aria-hidden="true" className="text-zinc-600 text-xs">
-                /
-              </span>
-              <span
-                className="text-xs text-zinc-400 tabular-nums whitespace-nowrap"
-                data-testid="showcase-counter"
+      <AnimatePresence mode="wait" initial={false}>
+        {!isOpen ? (
+          <motion.div
+            key="showcase-collapsed"
+            initial={{ opacity: 0, x: 20, scale: 0.92 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: 16, scale: 0.92 }}
+            transition={SPATIAL_SPRING}
+            className="pointer-events-auto"
+          >
+            <motion.button
+              type="button"
+              onClick={onToggleOpen}
+              whileHover={{ scale: 1.03 }}
+              whileTap={{ scale: 0.96 }}
+              transition={TACTILE_TAP}
+              aria-expanded={false}
+              aria-label="باز کردن کادر معرفی"
+              data-testid="showcase-expand-btn"
+              className="group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/60 rounded-full"
+            >
+              <LiquidGlassPanel
+                elevated
+                className="rounded-full pl-2 pr-3.5 py-1.5"
               >
-                {toPersianDigits(index + 1)} از {toPersianDigits(total)}
-              </span>
-            </div>
+                <div className="flex items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: item.accentColor,
+                      boxShadow: `0 0 10px ${item.accentColor}`,
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5 text-right">
+                    <span className="text-xs font-semibold text-zinc-100 whitespace-nowrap">
+                      کادر معرفی
+                    </span>
+                    <span aria-hidden="true" className="text-zinc-600 text-[11px]">
+                      /
+                    </span>
+                    <span className="text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
+                      {toPersianDigits(index + 1)} از {toPersianDigits(total)}
+                    </span>
+                  </div>
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full neon-hardware-housing text-amber-400 group-hover:text-amber-300 transition-colors">
+                    <PanelRightOpen size={15} strokeWidth={1.75} className="hidden md:block" />
+                    <ChevronUp size={16} strokeWidth={1.75} className="block md:hidden" />
+                  </span>
+                </div>
+              </LiquidGlassPanel>
+            </motion.button>
+          </motion.div>
+        ) : (
+          <motion.div
+            key="showcase-expanded"
+            initial={{ opacity: 0, x: 24, scale: 0.96 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: 24, scale: 0.96 }}
+            transition={SPATIAL_SPRING}
+            style={{ rotateX, rotateY, transformStyle: 'preserve-3d' }}
+            onPointerMove={handleCardPointerMove}
+            onPointerLeave={handleCardPointerLeave}
+            className="pointer-events-auto"
+          >
+            <LiquidGlassPanel
+              reactive
+              className="rounded-[22px] md:rounded-[26px] p-3.5 md:p-6"
+              data-testid="showcase-card"
+            >
+              {/* Header Row: Category + Persian Counter + RTL Prev/Next & Collapse Controls */}
+              <div className="flex items-center justify-between gap-2 mb-2.5 md:mb-4">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    aria-hidden="true"
+                    className="h-2 w-2 rounded-full shrink-0"
+                    style={{
+                      backgroundColor: item.accentColor,
+                      boxShadow: `0 0 10px ${item.accentColor}`,
+                    }}
+                  />
+                  <span className="text-xs font-medium text-zinc-200 whitespace-nowrap truncate">
+                    {item.badge}
+                  </span>
+                  <span aria-hidden="true" className="text-zinc-600 text-xs">
+                    /
+                  </span>
+                  <span
+                    className="text-xs text-zinc-400 tabular-nums whitespace-nowrap"
+                    data-testid="showcase-counter"
+                  >
+                    {toPersianDigits(index + 1)} از {toPersianDigits(total)}
+                  </span>
+                </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
-              {/* In Persian RTL, Right arrow goes Previous and Left arrow goes Next */}
-              <NeonIconButton
-                icon={<ChevronRight size={17} strokeWidth={1.7} />}
-                label="بخش قبلی"
-                accent="amber"
-                onClick={onPrev}
-              />
-              <NeonIconButton
-                icon={<ChevronLeft size={17} strokeWidth={1.7} />}
-                label="بخش بعدی"
-                accent="amber"
-                onClick={onNext}
-              />
-            </div>
-          </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {/* In Persian RTL, Right arrow goes Previous and Left arrow goes Next */}
+                  <NeonIconButton
+                    icon={<ChevronRight size={17} strokeWidth={1.7} />}
+                    label="بخش قبلی"
+                    accent="amber"
+                    onClick={onPrev}
+                  />
+                  <NeonIconButton
+                    icon={<ChevronLeft size={17} strokeWidth={1.7} />}
+                    label="بخش بعدی"
+                    accent="amber"
+                    onClick={onNext}
+                  />
+                  <NeonIconButton
+                    icon={
+                      <>
+                        <PanelRightClose size={16} strokeWidth={1.7} className="hidden md:block" />
+                        <ChevronDown size={17} strokeWidth={1.7} className="block md:hidden" />
+                      </>
+                    }
+                    label="جمع کردن کادر معرفی"
+                    accent="cyan"
+                    onClick={onToggleOpen}
+                  />
+                </div>
+              </div>
 
           {/* Morphing Optical Crossfade Body */}
           <AnimatePresence mode="wait">
@@ -270,8 +348,10 @@ export function ShowcaseCard({
               )}
             </div>
           </div>
-        </LiquidGlassPanel>
-      </motion.div>
-    </motion.aside>
+            </LiquidGlassPanel>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </aside>
   );
 }

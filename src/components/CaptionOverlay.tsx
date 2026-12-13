@@ -6,19 +6,22 @@ interface CaptionOverlayProps {
   text: string;
   isSpeaking: boolean;
   hasSuggestions?: boolean;
+  isShowcaseOpen?: boolean;
 }
 
 export function CaptionOverlay({
   text,
   isSpeaking,
   hasSuggestions = false,
+  isShowcaseOpen = true,
 }: CaptionOverlayProps) {
   const visible = text.trim().length > 0;
 
   return (
     <div
       className={[
-        'pointer-events-none fixed z-20 top-[68px] inset-x-3 md:top-auto md:left-6 md:right-[405px] flex justify-center transition-all duration-300',
+        'pointer-events-none fixed z-20 top-[134px] inset-x-3 md:top-auto md:left-6 flex justify-center transition-all duration-300',
+        isShowcaseOpen ? 'md:right-[405px]' : 'md:right-6',
         hasSuggestions ? 'md:bottom-[186px]' : 'md:bottom-[142px]',
       ].join(' ')}
     >

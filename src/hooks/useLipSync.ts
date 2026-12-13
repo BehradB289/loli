@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { AudioDspConfig, LipSyncFrame } from '../types/presenter';
-import { estimateBilabialClosure } from '../lib/persianText';
+import {
+  normalizeVisemeBudget,
+  samplePersianSyllableViseme,
+} from '../lib/persianText';
 
 const EMPTY_BANDS: [number, number, number, number, number] = [0, 0, 0, 0, 0];
 
@@ -57,6 +60,11 @@ export function useLipSync(initialMuted = false) {
     jaw: 0,
     funnel: 0,
     wide: 0,
+    aa: 0,
+    oh: 0,
+    ou: 0,
+    ee: 0,
+    ih: 0,
     closure: 0,
     energy: 0,
     bands: [0, 0, 0, 0, 0],
@@ -176,6 +184,11 @@ export function useLipSync(initialMuted = false) {
     f.jaw = 0;
     f.funnel = 0;
     f.wide = 0;
+    f.aa = 0;
+    f.oh = 0;
+    f.ou = 0;
+    f.ee = 0;
+    f.ih = 0;
     f.closure = 0;
     f.energy = 0;
     f.bands[0] = 0;
@@ -503,51 +516,65 @@ export function useLipSync(initialMuted = false) {
 
     if (!isPlayingRef.current) {
       out.isPlaying = false;
-      out.jaw *= 0.65;
-      out.funnel *= 0.65;
-      out.wide *= 0.65;
+      out.jaw *= 0.62;
+      out.funnel *= 0.62;
+      out.wide *= 0.62;
+      out.aa *= 0.62;
+      out.oh *= 0.62;
+      out.ou *= 0.62;
+      out.ee *= 0.62;
+      out.ih *= 0.62;
       out.closure *= 0.5;
-      out.energy *= 0.65;
+      out.energy *= 0.62;
       if (out.energy < 0.008) {
         out.jaw = 0;
         out.funnel = 0;
         out.wide = 0;
+        out.aa = 0;
+        out.oh = 0;
+        out.ou = 0;
+        out.ee = 0;
+        out.ih = 0;
         out.closure = 0;
         out.energy = 0;
         out.bands = [...EMPTY_BANDS] as [number, number, number, number, number];
       } else {
-        for (let i = 0; i < 5; i++) out.bands[i] *= 0.65;
+        for (let i = 0; i < 5; i++) out.bands[i] *= 0.62;
       }
       return out;
     }
 
-    // Synthetic vowel oscillator for HTMLAudioElement & browser SpeechSynthesis paths
+    // Syllable-synchronized Persian lip-sync for HTMLAudioElement & browser SpeechSynthesis paths
     if (synthActiveRef.current) {
       const elapsedSec = (performance.now() - synthStartMsRef.current) / 1000;
-      const progress = Math.min(1, elapsedSec / Math.max(0.4, playbackDurationRef.current));
-      synthWordPulseRef.current = Math.max(0.35, synthWordPulseRef.current * 0.94);
+      const progress = Math.min(0.999, Math.max(0.001, elapsedSec / Math.max(0.4, playbackDurationRef.current)));
+      synthWordPulseRef.current = Math.max(0.55, synthWordPulseRef.current * 0.96);
 
-      const syllableWave = 0.5 + 0.5 * Math.sin(elapsedSec * 14.5);
-      const secondaryWave = 0.5 + 0.5 * Math.sin(elapsedSec * 9.3 + 1.4);
-      const closure = estimateBilabialClosure(activeSentenceRef.current, progress);
-      const closureDamp = 1 - closure * 0.78;
-      const env = synthWordPulseRef.current * (0.45 + 0.55 * syllableWave) * closureDamp;
+      const syllableWave = 0.55 + 0.45 * Math.sin(elapsedSec * 12.2);
+      const amp = Math.min(1, synthWordPulseRef.current * syllableWave);
+      const viseme = samplePersianSyllableViseme(activeSentenceRef.current, progress, amp);
 
       out.isPlaying = true;
-      out.jaw = Math.min(1, env * 0.85);
-      out.funnel = Math.min(1, secondaryWave * env * 0.65);
-      out.wide = Math.min(1, (1 - secondaryWave * 0.6) * env * 0.55);
-      out.closure = closure;
-      out.energy = Math.min(1, env * 0.88);
-      out.bands[0] = Math.min(1, env * 0.75);
-      out.bands[1] = Math.min(1, out.jaw);
-      out.bands[2] = Math.min(1, out.funnel * 1.1);
-      out.bands[3] = Math.min(1, out.wide * 1.15);
-      out.bands[4] = Math.min(1, env * 0.55);
+      out.aa = viseme.aa;
+      out.oh = viseme.oh;
+      out.ou = viseme.ou;
+      out.ee = viseme.ee;
+      out.ih = viseme.ih;
+      out.jaw = viseme.aa;
+      out.funnel = Math.min(0.5, viseme.oh + viseme.ou);
+      out.wide = Math.min(0.5, viseme.ee + viseme.ih);
+      out.closure = viseme.closure;
+      out.energy = Math.min(1, (viseme.aa + viseme.oh + viseme.ou + viseme.ee + viseme.ih) * 1.65);
+
+      out.bands[0] = Math.min(1, out.energy * 0.72);
+      out.bands[1] = Math.min(1, out.aa * 1.9);
+      out.bands[2] = Math.min(1, out.funnel * 1.8);
+      out.bands[3] = Math.min(1, out.wide * 1.85);
+      out.bands[4] = Math.min(1, out.energy * 0.55);
       return out;
     }
 
-    // Real-time Web Audio API formant extraction
+    // Real-time Web Audio API formant extraction fused with Persian syllable co-articulation
     const analyser = analyserRef.current;
     const freqData = freqDataRef.current;
     const ctx = sharedAudioCtx;
@@ -577,14 +604,19 @@ export function useLipSync(initialMuted = false) {
     const lowSub = avgRange(120, 260);
     const airHigh = avgRange(4600, 8000);
 
-    const rawEnergy = f1Raw * 0.45 + f2Raw * 0.35 + f3Raw * 0.2;
+    const rawEnergy = f1Raw * 0.48 + f2Raw * 0.34 + f3Raw * 0.18;
 
-    if (rawEnergy < 0.045) {
+    if (rawEnergy < 0.048) {
       out.isPlaying = true;
       out.jaw = 0;
       out.funnel = 0;
       out.wide = 0;
-      out.closure = 0;
+      out.aa = 0;
+      out.oh = 0;
+      out.ou = 0;
+      out.ee = 0;
+      out.ih = 0;
+      out.closure = 1;
       out.energy = 0;
       out.bands[0] = 0;
       out.bands[1] = 0;
@@ -594,23 +626,41 @@ export function useLipSync(initialMuted = false) {
       return out;
     }
 
+    // Soft-compressed speech loudness (0..1) so loud peaks never blast the jaw open
+    const compressedAmp = Math.min(1, Math.pow(Math.min(1, rawEnergy * 2.15), 0.78));
     const elapsed = Math.max(0, ctx.currentTime - playbackStartTimeRef.current);
-    const progress = Math.min(1, elapsed / Math.max(0.2, playbackDurationRef.current));
-    const closure = estimateBilabialClosure(activeSentenceRef.current, progress);
-    const closureFactor = 1 - closure * 0.72;
+    const progress = Math.min(0.999, Math.max(0.001, elapsed / Math.max(0.25, playbackDurationRef.current)));
 
-    const jawNorm = Math.min(1, Math.pow(Math.min(1, f1Raw * 1.95), 0.85)) * closureFactor;
-    let funnelNorm = Math.min(1, f2Raw * 2.15) * closureFactor;
-    if (jawNorm > 0.72) {
-      funnelNorm *= 1 - (jawNorm - 0.72) * 1.5;
-    }
-    const wideNorm = Math.min(1, f3Raw * 2.45) * closureFactor;
+    // 70% Persian syllable/phoneme precision + 30% live acoustic formant nuance
+    const textViseme = samplePersianSyllableViseme(activeSentenceRef.current, progress, compressedAmp);
+    const formantTotal = Math.max(1e-4, f1Raw + f2Raw + f3Raw);
+    const acousticAa = (f1Raw / formantTotal) * compressedAmp * 0.48;
+    const acousticOh = (f2Raw / formantTotal) * compressedAmp * 0.42;
+    const acousticEe = (f3Raw / formantTotal) * compressedAmp * 0.38;
+
+    const closureDamp = 1 - textViseme.closure * 0.78;
+    const fused = normalizeVisemeBudget(
+      {
+        aa: (textViseme.aa * 0.74 + acousticAa * 0.26) * closureDamp,
+        oh: (textViseme.oh * 0.72 + acousticOh * 0.28) * closureDamp,
+        ou: textViseme.ou * 0.84 * closureDamp,
+        ee: (textViseme.ee * 0.74 + acousticEe * 0.26) * closureDamp,
+        ih: (textViseme.ih * 0.76 + acousticEe * 0.2) * closureDamp,
+      },
+      0.54,
+      0.46,
+    );
 
     out.isPlaying = true;
-    out.jaw = Math.max(0, Math.min(1, jawNorm));
-    out.funnel = Math.max(0, Math.min(1, funnelNorm));
-    out.wide = Math.max(0, Math.min(1, wideNorm));
-    out.closure = closure;
+    out.aa = fused.aa;
+    out.oh = fused.oh;
+    out.ou = fused.ou;
+    out.ee = fused.ee;
+    out.ih = fused.ih;
+    out.jaw = fused.aa;
+    out.funnel = Math.min(0.5, fused.oh + fused.ou);
+    out.wide = Math.min(0.5, fused.ee + fused.ih);
+    out.closure = textViseme.closure;
     out.energy = Math.min(1, rawEnergy * 2.1);
 
     out.bands[0] = Math.min(1, lowSub * 1.9);

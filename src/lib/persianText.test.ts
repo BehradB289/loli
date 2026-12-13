@@ -4,8 +4,10 @@ import {
   estimateBilabialClosure,
   getSafeHref,
   normalizePersianText,
+  normalizeVisemeBudget,
   parseStructuredChatReply,
   retrieveKnowledgeChunks,
+  samplePersianSyllableViseme,
   sanitizeForTTS,
   splitPersianSentences,
   toPersianDigits,
@@ -70,6 +72,45 @@ test('estimateBilabialClosure peaks on Persian bilabial consonants (ب، پ، م
   const atSpace = estimateBilabialClosure('آآآآآآآآآ', 0.5);
   assert.ok(atMem > 0.2);
   assert.equal(atSpace, 0);
+});
+
+test('normalizeVisemeBudget enforces strict anti-clipping cap on total additive VRM mouth weights', () => {
+  const extreme = normalizeVisemeBudget(
+    { aa: 0.95, oh: 0.85, ou: 0.55, ee: 0.78, ih: 0.52 },
+    0.54,
+    0.46,
+  );
+  const sum = extreme.aa + extreme.oh + extreme.ou + extreme.ee + extreme.ih;
+  assert.ok(sum <= 0.5401, `Expected normalized sum <= 0.54, got ${sum}`);
+  assert.ok(extreme.aa <= 0.4601 && extreme.oh <= 0.4601);
+
+  const gentle = normalizeVisemeBudget(
+    { aa: 0.2, oh: 0.05, ou: 0, ee: 0.05, ih: 0 },
+    0.54,
+    0.46,
+  );
+  assert.equal(gentle.aa, 0.2);
+  assert.equal(gentle.oh, 0.05);
+});
+
+test('samplePersianSyllableViseme shapes Persian vowels accurately and respects closures without ever clipping', () => {
+  const aaSample = samplePersianSyllableViseme('آآآآآآ', 0.5, 1.0);
+  const ouSample = samplePersianSyllableViseme('لوووونا', 0.5, 1.0);
+  const ihSample = samplePersianSyllableViseme('سییییم', 0.5, 1.0);
+  const bilabialSample = samplePersianSyllableViseme('مممممم', 0.5, 1.0);
+
+  assert.ok(aaSample.aa > ouSample.aa && aaSample.aa > ihSample.aa, 'آ must drive dominant aa viseme');
+  assert.ok(ouSample.ou + ouSample.oh > aaSample.ou + aaSample.oh, 'و must drive rounded ou/oh viseme');
+  assert.ok(ihSample.ih + ihSample.ee > ouSample.ih + ouSample.ee, 'ی must drive spread ih/ee viseme');
+  assert.ok(bilabialSample.closure > 0.8 && bilabialSample.aa < 0.08, 'م must trigger clean bilabial lip closure');
+
+  // Sweep across a rich Persian sentence and verify total viseme sum NEVER exceeds anti-clipping cap
+  const sentence = 'سلام! من لونا هستم و می‌خوام با هم درباره این پروژه صحبت کنیم.';
+  for (let i = 1; i < 40; i++) {
+    const v = samplePersianSyllableViseme(sentence, i / 40, 1.0);
+    const total = v.aa + v.oh + v.ou + v.ee + v.ih;
+    assert.ok(total <= 0.55, `Viseme total ${total} exceeded anti-clipping cap at step ${i}`);
+  }
 });
 
 test('getSafeHref permits http/https/relative paths and blocks javascript: and data:', () => {
