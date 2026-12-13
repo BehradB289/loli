@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { useFrame, type ThreeEvent } from '@react-three/fiber';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm';
-import type { AvatarAction, AvatarLoadStatus, LipSyncFrame } from '../types/presenter';
+import type { AgentLiveStatus, AvatarAction, AvatarLoadStatus, LipSyncFrame } from '../types/presenter';
 import { normalizeVisemeBudget } from '../lib/persianText';
 import {
   RAW_BONE_CANDIDATES,
@@ -41,10 +41,13 @@ interface AvatarHeadProps {
   isGreetingBoost: boolean;
   isSpeaking: boolean;
   isThinking: boolean;
+  autonomousMode: boolean;
+  isShowcaseOpen: boolean;
   actionCommand: ActionCommand | null;
   onHeadTouch: () => void;
   onStatusChange: (status: AvatarLoadStatus) => void;
   onFramingReady: (metrics: FramingMetrics) => void;
+  onLiveStatusChange?: (status: AgentLiveStatus) => void;
 }
 
 interface ResolvedBones {
@@ -123,10 +126,13 @@ export function AvatarHead({
   isGreetingBoost,
   isSpeaking,
   isThinking,
+  autonomousMode,
+  isShowcaseOpen,
   actionCommand,
   onHeadTouch,
   onStatusChange,
   onFramingReady,
+  onLiveStatusChange,
 }: AvatarHeadProps) {
   const [loadedRoot, setLoadedRoot] = useState<THREE.Object3D | null>(null);
   const [headHitCenter, setHeadHitCenter] = useState<[number, number, number]>([0, 1.25, 0]);
@@ -172,8 +178,13 @@ export function AvatarHead({
 
   const onStatusChangeRef = useRef(onStatusChange);
   const onFramingReadyRef = useRef(onFramingReady);
+  const onLiveStatusChangeRef = useRef(onLiveStatusChange);
+  const lastLiveStatusKeyRef = useRef('');
+  const isShowcaseOpenRef = useRef(isShowcaseOpen);
   onStatusChangeRef.current = onStatusChange;
   onFramingReadyRef.current = onFramingReady;
+  onLiveStatusChangeRef.current = onLiveStatusChange;
+  isShowcaseOpenRef.current = isShowcaseOpen;
 
   // Track pointer across window for natural engagement vs free exploration
   useEffect(() => {
@@ -193,7 +204,7 @@ export function AvatarHead({
     }
   }, [activeGlanceToken]);
 
-  // Trigger full-body interactive stage actions (walk, dance, wave, spin)
+  // Trigger full-body interactive stage actions (walk, dance, wave, spin, bow, jump, catpose, stretch)
   useEffect(() => {
     if (actionCommand && actionCommand.token > lastActionTokenRef.current) {
       lastActionTokenRef.current = actionCommand.token;
@@ -202,6 +213,7 @@ export function AvatarHead({
         actionCommand.action,
         lastElapsedRef.current,
         modelHeightRef.current,
+        { isAutonomous: false, isShowcaseOpen: isShowcaseOpenRef.current },
       );
     }
   }, [actionCommand]);
@@ -488,7 +500,19 @@ export function AvatarHead({
       speechEnergy: lip.energy,
       modelHeight: modelHeightRef.current,
       cardYaw: activeCameraYaw,
+      autonomousMode,
+      isShowcaseOpen,
+      cameraX: state.camera.position.x,
+      cameraY: state.camera.position.y,
+      cameraZ: state.camera.position.z,
+      headBaseY: headBaseYRef.current,
     });
+
+    const liveKey = `${pose.liveStatus.mode}|${pose.liveStatus.activeAction ?? ''}|${pose.liveStatus.isAutonomousDecision ? '1' : '0'}`;
+    if (liveKey !== lastLiveStatusKeyRef.current) {
+      lastLiveStatusKeyRef.current = liveKey;
+      onLiveStatusChangeRef.current?.(pose.liveStatus);
+    }
 
     // 3. Organic feline blinking + attenuated smile (never distorts mouth when speaking)
     const blinkState = blinkStateRef.current;
@@ -569,28 +593,42 @@ export function AvatarHead({
       moverGroupRef.current.rotation.y = pose.rootYaw;
     }
 
-    // World-space eye-first lookAt
+    // World-space eye-first lookAt directly locked onto the live monitor/camera lens when making eye contact
     if (lookAtTargetRef.current) {
       const worldHeadX = moverGroupRef.current?.position.x ?? 0;
       const worldHeadY = headBaseYRef.current + (moverGroupRef.current?.position.y ?? 0);
       const worldHeadZ = moverGroupRef.current?.position.z ?? 0;
 
+      const freeTargetX = worldHeadX + pose.lookWorldX;
+      const freeTargetY = worldHeadY + pose.lookWorldY;
+      const freeTargetZ = worldHeadZ + pose.lookWorldZ;
+
+      // Direct monitor/viewer eye-contact point (live camera lens + subtle living micro-saccade)
+      const camTargetX = state.camera.position.x + pose.lookWorldX * 0.16;
+      const camTargetY = state.camera.position.y + pose.lookWorldY * 0.22;
+      const camTargetZ = state.camera.position.z;
+
+      const ec = pose.eyeContactStrength;
+      const desiredLookX = freeTargetX * (1 - ec) + camTargetX * ec;
+      const desiredLookY = freeTargetY * (1 - ec) + camTargetY * ec;
+      const desiredLookZ = freeTargetZ * (1 - ec) + camTargetZ * ec;
+
       lookAtTargetRef.current.position.x = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.x,
-        worldHeadX + pose.lookWorldX,
-        11,
+        desiredLookX,
+        12,
         dt,
       );
       lookAtTargetRef.current.position.y = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.y,
-        worldHeadY + pose.lookWorldY,
-        11,
+        desiredLookY,
+        12,
         dt,
       );
       lookAtTargetRef.current.position.z = THREE.MathUtils.damp(
         lookAtTargetRef.current.position.z,
-        worldHeadZ + pose.lookWorldZ,
-        11,
+        desiredLookZ,
+        12,
         dt,
       );
     }

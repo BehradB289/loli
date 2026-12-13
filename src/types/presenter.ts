@@ -104,7 +104,22 @@ export interface LipSyncFrame {
   bands: [number, number, number, number, number];
 }
 
-export type AvatarAction = 'walk' | 'dance' | 'wave' | 'spin';
+export type AvatarAction =
+  | 'walk'
+  | 'dance'
+  | 'wave'
+  | 'spin'
+  | 'bow'
+  | 'jump'
+  | 'catpose'
+  | 'stretch';
+
+export interface AgentLiveStatus {
+  mode: string;
+  activeAction: AvatarAction | null;
+  labelFa: string;
+  isAutonomousDecision: boolean;
+}
 
 export type CameraMode = 'portrait' | 'upper-body';
 

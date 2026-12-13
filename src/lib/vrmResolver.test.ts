@@ -10,6 +10,7 @@ import {
 } from './vrmResolver.ts';
 import {
   createAutonomousAgentState,
+  detectPersianActionIntent,
   stepAutonomousAgent,
   triggerAgentAction,
 } from './autonomousAgent.ts';
@@ -257,4 +258,107 @@ test('triggerAgentAction drives real bipedal walking locomotion and lively dance
   });
   assert.equal(agent.mode, 'spinning');
   assert.ok(Math.abs(midSpin.rootYaw) > 1.5, 'Mid-spin should rotate body significantly');
+});
+
+test('new full-body animations (bow, jump, catpose, stretch) articulate anatomically with strong monitor eye contact', () => {
+  const agent = createAutonomousAgentState(999);
+  const baseInput = {
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 10,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 1.4,
+    cardYaw: 0.2,
+    autonomousMode: false,
+  };
+
+  // Bow: leans spine & chest forward politely
+  triggerAgentAction(agent, 'bow', 1.0, 1.4);
+  const bowMid = stepAutonomousAgent(agent, { ...baseInput, elapsed: 2.5 });
+  assert.equal(agent.mode, 'bowing');
+  assert.ok(bowMid.spinePitchDown > 0.25 && bowMid.chestPitchDown > 0.15, 'Bow must pitch torso forward');
+  assert.equal(bowMid.liveStatus.labelFa, 'تعظیم محترمانه');
+
+  // Jump: launches upward with airborne rootY arc and cheerful V-arm lift
+  triggerAgentAction(agent, 'jump', 5.0, 1.4);
+  const jumpAir = stepAutonomousAgent(agent, { ...baseInput, elapsed: 5.6 });
+  assert.equal(agent.mode, 'jumping');
+  assert.ok(jumpAir.rootY > 0.1, `Jump apex should lift avatar cleanly off ground, got ${jumpAir.rootY}`);
+  assert.ok(jumpAir.leftArmLift > 0.8 && jumpAir.rightArmLift > 0.8, 'Jump should raise both arms');
+  assert.ok(jumpAir.eyeContactStrength >= 0.9, 'Jump should hold direct monitor eye contact');
+
+  // Catpose: raises both forearms tucked cute near chest/cheeks with full monitor eye contact
+  triggerAgentAction(agent, 'catpose', 10.0, 1.4);
+  const catMid = stepAutonomousAgent(agent, { ...baseInput, elapsed: 11.5 });
+  assert.equal(agent.mode, 'catposing');
+  assert.ok(catMid.leftElbowBend > 0.9 && catMid.rightElbowBend > 0.9, 'Catpose must tuck both neko paws');
+  assert.equal(catMid.eyeContactStrength, 1.0, 'Catpose must lock full eye contact onto monitor');
+
+  // Stretch: reaches both arms high overhead with gentle chest lift
+  triggerAgentAction(agent, 'stretch', 16.0, 1.4);
+  const stretchMid = stepAutonomousAgent(agent, { ...baseInput, elapsed: 18.2 });
+  assert.equal(agent.mode, 'stretching');
+  assert.ok(stretchMid.leftArmLift > 1.2 && stretchMid.rightArmLift > 1.2, 'Stretch must raise arms overhead');
+  assert.ok(stretchMid.chestPitchDown < -0.05, 'Stretch should gently lift/arch upper chest');
+});
+
+test('smart autonomous planner self-decides actions when autonomousMode is true and stays calm when false', () => {
+  const autoAgent = createAutonomousAgentState(31415);
+  const manualAgent = createAutonomousAgentState(31415);
+
+  // Advance past nextDecisionAt (6.2s)
+  const autoPose = stepAutonomousAgent(autoAgent, {
+    elapsed: 7.5,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 12,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 1.4,
+    cardYaw: 0.2,
+    autonomousMode: true,
+    isShowcaseOpen: false,
+  });
+  assert.ok(autoPose.liveStatus.activeAction !== null, 'Autonomous mode must self-select an action');
+  assert.equal(autoPose.liveStatus.isAutonomousDecision, true);
+
+  const manualPose = stepAutonomousAgent(manualAgent, {
+    elapsed: 7.5,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 12,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 1.4,
+    cardYaw: 0.2,
+    autonomousMode: false,
+    isShowcaseOpen: false,
+  });
+  assert.equal(manualPose.liveStatus.activeAction, null, 'Manual mode must not self-trigger random actions');
+  assert.ok(manualPose.eyeContactStrength >= 0.85, 'Idle monitor eye contact must stay strong');
+});
+
+test('detectPersianActionIntent recognizes natural Persian requests for all 8 animations', () => {
+  assert.equal(detectPersianActionIntent('لونا لطفا برام برقص!'), 'dance');
+  assert.equal(detectPersianActionIntent('یکم توی صحنه قدم بزن'), 'walk');
+  assert.equal(detectPersianActionIntent('یه ژست گربه‌ای بامزه بگیر'), 'catpose');
+  assert.equal(detectPersianActionIntent('از خوشحالی بپر بالا'), 'jump');
+  assert.equal(detectPersianActionIntent('یک تعظیم محترمانه کن'), 'bow');
+  assert.equal(detectPersianActionIntent('یکم کشش و نرمش انجام بده'), 'stretch');
+  assert.equal(detectPersianActionIntent('یه دور ۳۶۰ درجه بچرخ'), 'spin');
+  assert.equal(detectPersianActionIntent('برای مهمون‌ها دست تکون بده'), 'wave');
+  assert.equal(detectPersianActionIntent('قیمت این محصول چقدره؟'), null);
 });

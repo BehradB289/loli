@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AudioLines, Box } from 'lucide-react';
 import type {
+  AgentLiveStatus,
   AvatarAction,
   AvatarLoadStatus,
   CameraMode,
@@ -11,6 +12,7 @@ import type {
   PresenterStatus,
   ShowcaseItem,
 } from './types/presenter';
+import { detectPersianActionIntent } from './lib/autonomousAgent';
 import { SILK_EASE, SPATIAL_SPRING, TACTILE_TAP } from './lib/motion';
 import { useLipSync } from './hooks/useLipSync';
 import { useSpeechQueue } from './hooks/useSpeechQueue';
@@ -92,6 +94,23 @@ export default function App() {
   const [actionCommand, setActionCommand] = useState<ActionCommand | null>(null);
   const [activeAction, setActiveAction] = useState<AvatarAction | null>(null);
   const actionHighlightTimerRef = useRef<number | null>(null);
+  const [isAutonomousMode, setIsAutonomousMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = window.localStorage.getItem('luna_auto_mode');
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+    } catch {
+      // Ignore storage read errors
+    }
+    return true;
+  });
+  const [agentLiveStatus, setAgentLiveStatus] = useState<AgentLiveStatus>({
+    mode: 'explore',
+    activeAction: null,
+    labelFa: 'نگاه به شما',
+    isAutonomousDecision: false,
+  });
   const [isShowcaseOpen, setIsShowcaseOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     try {
@@ -103,6 +122,18 @@ export default function App() {
     }
     return true;
   });
+
+  const handleToggleAutonomous = useCallback(() => {
+    setIsAutonomousMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('luna_auto_mode', next ? '1' : '0');
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  }, []);
 
   const handleToggleShowcase = useCallback(() => {
     setIsShowcaseOpen((prev) => {
@@ -210,6 +241,13 @@ export default function App() {
     ): Promise<boolean> => {
       const trimmed = message.trim();
       if (!trimmed) return false;
+
+      // If user naturally asks Luna in Persian to dance/walk/jump/bow/catpose/wave/spin/stretch, perform it too!
+      const requestedAction = detectPersianActionIntent(trimmed);
+      if (requestedAction) {
+        setActionCommand((prev) => ({ action: requestedAction, token: (prev?.token ?? 0) + 1 }));
+        setActiveAction(requestedAction);
+      }
 
       if (!options?.keepAutoTour) {
         stopAutoTour();
@@ -393,10 +431,14 @@ export default function App() {
       window.clearTimeout(actionHighlightTimerRef.current);
     }
     const highlightMs: Record<AvatarAction, number> = {
-      walk: 3600,
-      dance: 6800,
+      walk: 3800,
+      dance: 6400,
       wave: 3200,
       spin: 2200,
+      bow: 3000,
+      jump: 2400,
+      catpose: 4200,
+      stretch: 4400,
     };
     actionHighlightTimerRef.current = window.setTimeout(() => {
       setActiveAction(null);
@@ -434,10 +476,13 @@ export default function App() {
         isGreetingBoost={isGreetingBoost}
         isSpeaking={speech.isSpeaking}
         isThinking={isThinking}
+        autonomousMode={isAutonomousMode}
+        isShowcaseOpen={isShowcaseOpen}
         actionCommand={actionCommand}
         sampleLipSync={lipSync.sampleLipSync}
         onHeadTouch={handleHeadTouch}
         onAvatarStatusChange={setAvatarStatus}
+        onLiveStatusChange={setAgentLiveStatus}
       />
 
       {/* Ambient Warm Twilight Vignette */}
@@ -493,9 +538,12 @@ export default function App() {
         onToggleMute={handleToggleMute}
       />
 
-      {/* Compact Left Stage Action Capsule (Walk, Dance, Wave, Spin) */}
+      {/* Smart Left Stage Action Capsule (Autonomous Planner + 8 Animations) */}
       <StageActionBar
         activeAction={activeAction}
+        isAutonomousMode={isAutonomousMode}
+        liveStatus={agentLiveStatus}
+        onToggleAutonomous={handleToggleAutonomous}
         onTriggerAction={handleTriggerAction}
       />
 

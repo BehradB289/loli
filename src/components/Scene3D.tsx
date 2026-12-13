@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import type { AvatarLoadStatus, CameraMode, LipSyncFrame } from '../types/presenter';
+import type { AgentLiveStatus, AvatarLoadStatus, CameraMode, LipSyncFrame } from '../types/presenter';
 import { computeSpaciousCameraDistance } from '../lib/vrmResolver';
 import { AvatarHead, type ActionCommand, type FramingMetrics } from './AvatarHead';
 
@@ -14,10 +14,13 @@ interface Scene3DProps {
   isGreetingBoost: boolean;
   isSpeaking: boolean;
   isThinking: boolean;
+  autonomousMode: boolean;
+  isShowcaseOpen: boolean;
   actionCommand: ActionCommand | null;
   sampleLipSync: () => LipSyncFrame;
   onHeadTouch: () => void;
   onAvatarStatusChange: (status: AvatarLoadStatus) => void;
+  onLiveStatusChange?: (status: AgentLiveStatus) => void;
 }
 
 function detectSoftwareWebGL(): boolean {
@@ -413,10 +416,13 @@ export function Scene3D({
   isGreetingBoost,
   isSpeaking,
   isThinking,
+  autonomousMode,
+  isShowcaseOpen,
   actionCommand,
   sampleLipSync,
   onHeadTouch,
   onAvatarStatusChange,
+  onLiveStatusChange,
 }: Scene3DProps) {
   const isSoftwareGl = useMemo(() => detectSoftwareWebGL(), []);
   const [contextLost, setContextLost] = useState(false);
@@ -495,10 +501,13 @@ export function Scene3D({
           isGreetingBoost={isGreetingBoost}
           isSpeaking={isSpeaking}
           isThinking={isThinking}
+          autonomousMode={autonomousMode}
+          isShowcaseOpen={isShowcaseOpen}
           actionCommand={actionCommand}
           onHeadTouch={onHeadTouch}
           onStatusChange={onAvatarStatusChange}
           onFramingReady={handleFramingReady}
+          onLiveStatusChange={onLiveStatusChange}
         />
       </Canvas>
     </div>

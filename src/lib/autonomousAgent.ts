@@ -1,4 +1,4 @@
-import type { AvatarAction } from '../types/presenter';
+import type { AgentLiveStatus, AvatarAction } from '../types/presenter';
 
 export type AgentAttentionMode =
   | 'explore'
@@ -9,21 +9,30 @@ export type AgentAttentionMode =
   | 'speaking'
   | 'dancing'
   | 'waving'
-  | 'spinning';
+  | 'spinning'
+  | 'bowing'
+  | 'jumping'
+  | 'catposing'
+  | 'stretching';
+
+export type EmoteAction = Exclude<AvatarAction, 'walk'>;
 
 export interface ActiveEmote {
-  kind: Exclude<AvatarAction, 'walk'>;
+  kind: EmoteAction;
   startedAt: number;
   durationSec: number;
   startYaw: number;
+  isAutonomous: boolean;
 }
 
 export interface AutonomousAgentState {
   mode: AgentAttentionMode;
   nextGazeShiftAt: number;
-  nextRoamShiftAt: number;
+  nextDecisionAt: number;
   gazeTargetX: number;
   gazeTargetY: number;
+  /** True when Luna is currently locking attentive eye contact onto the monitor/camera. */
+  isHoldingMonitorGaze: boolean;
   /** Current world stage position (updated smoothly during real walking steps). */
   currentX: number;
   currentZ: number;
@@ -38,6 +47,8 @@ export interface AutonomousAgentState {
   walkBlend: number;
   curiosityRoll: number;
   activeEmote: ActiveEmote | null;
+  lastAutoAction: AvatarAction | null;
+  lastDecisionAutonomous: boolean;
   seed: number;
 }
 
@@ -54,6 +65,16 @@ export interface AgentContextInput {
   speechEnergy: number;
   modelHeight: number;
   cardYaw: number;
+  /** Whether Luna's autonomous smart decision engine is active (default: true). */
+  autonomousMode?: boolean;
+  /** Whether the right-side ShowcaseCard is currently expanded (affects free roam stage bounds). */
+  isShowcaseOpen?: boolean;
+  /** Live world camera position so Luna makes genuine direct eye contact with the monitor. */
+  cameraX?: number;
+  cameraY?: number;
+  cameraZ?: number;
+  /** World Y coordinate of Luna's head for accurate vertical monitor eye-contact pitch. */
+  headBaseY?: number;
 }
 
 export interface AgentPoseTargets {
@@ -64,6 +85,8 @@ export interface AgentPoseTargets {
   lookWorldX: number;
   lookWorldY: number;
   lookWorldZ: number;
+  /** Blend factor [0..1] indicating how strongly Luna's pupils lock directly onto the monitor/camera lens. */
+  eyeContactStrength: number;
   headYaw: number;
   headPitchDown: number;
   headRollRight: number;
@@ -81,7 +104,7 @@ export interface AgentPoseTargets {
   /** Elbow forward bend angles (positive = bent forward). */
   leftElbowBend: number;
   rightElbowBend: number;
-  /** Extra playful forearm tilt (used for wave/dance rhythm). */
+  /** Extra playful forearm tilt (used for wave/dance/catpose rhythm). */
   leftForearmTilt: number;
   rightForearmTilt: number;
   /** Full bipedal walking & dance leg kinematics (positive legForward = forward, kneeBend = backward). */
@@ -91,10 +114,48 @@ export interface AgentPoseTargets {
   rightKneeBend: number;
   leftFootPitch: number;
   rightFootPitch: number;
-  /** Additional cheerful smile boost during dance / wave / spin. */
+  /** Additional cheerful smile/relax boost during emotes. */
   emoteHappyBoost: number;
   emoteRelaxedBoost: number;
+  /** Live Persian status summary for the smart side panel. */
+  liveStatus: AgentLiveStatus;
 }
+
+const EMOTE_DURATIONS: Record<EmoteAction, number> = {
+  dance: 6.4,
+  wave: 3.2,
+  spin: 2.2,
+  bow: 3.0,
+  jump: 2.4,
+  catpose: 4.2,
+  stretch: 4.4,
+};
+
+const MODE_LABELS_FA: Record<AgentAttentionMode, string> = {
+  explore: 'نگاه به شما',
+  walking: 'قدم زدن روی صحنه',
+  'engage-user': 'ارتباط چشمی',
+  'inspect-card': 'نگاه به معرفی',
+  thinking: 'در حال فکر کردن',
+  speaking: 'در حال گفتگو',
+  dancing: 'رقص شاد',
+  waving: 'سلام گرم',
+  spinning: 'چرخیدن شاد',
+  bowing: 'تعظیم محترمانه',
+  jumping: 'پرش خوشحال',
+  catposing: 'ژست گربه‌ای',
+  stretching: 'کشش و ریلکس',
+};
+
+const EMOTE_TO_MODE: Record<EmoteAction, AgentAttentionMode> = {
+  dance: 'dancing',
+  wave: 'waving',
+  spin: 'spinning',
+  bow: 'bowing',
+  jump: 'jumping',
+  catpose: 'catposing',
+  stretch: 'stretching',
+};
 
 function nextPseudoRandom(seed: number): [number, number] {
   const next = (seed * 1664525 + 1013904223) >>> 0;
@@ -111,88 +172,155 @@ function lerpAngle(current: number, target: number, alpha: number): number {
   return current + diff * alpha;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
 export function createAutonomousAgentState(initialSeed = 42197): AutonomousAgentState {
   return {
     mode: 'explore',
-    nextGazeShiftAt: 1.8,
-    nextRoamShiftAt: 5.5,
-    gazeTargetX: 0.08,
-    gazeTargetY: 0.04,
-    currentX: -0.05,
+    nextGazeShiftAt: 2.8,
+    nextDecisionAt: 6.2,
+    gazeTargetX: 0.02,
+    gazeTargetY: 0.01,
+    isHoldingMonitorGaze: true,
+    currentX: -0.04,
     currentZ: 0.0,
-    currentYaw: 0.04,
-    roamTargetX: -0.05,
+    currentYaw: 0.02,
+    roamTargetX: -0.04,
     roamTargetZ: 0.0,
-    idleFacingYaw: 0.04,
+    idleFacingYaw: 0.02,
     walkPhase: 0,
     walkBlend: 0,
-    curiosityRoll: 0.03,
+    curiosityRoll: 0.02,
     activeEmote: null,
+    lastAutoAction: null,
+    lastDecisionAutonomous: false,
     seed: initialSeed >>> 0,
   };
 }
 
-/** Pick a scenic destination on the sanctuary dais at least a noticeable walk away. */
-function pickWalkDestination(state: AutonomousAgentState, modelHeight: number): void {
+/** Pick a scenic destination on the sanctuary dais; uses full width when ShowcaseCard is collapsed. */
+function pickWalkDestination(
+  state: AutonomousAgentState,
+  modelHeight: number,
+  isShowcaseOpen: boolean,
+): void {
   const h = clamp(modelHeight || 1.45, 0.55, 2.2);
+  const minX = -0.6 * h;
+  const maxX = isShowcaseOpen ? 0.22 * h : 0.6 * h;
+  const minZ = -0.32 * h;
+  const maxZ = 0.34 * h;
+
   let bestX = state.currentX;
   let bestZ = state.currentZ;
 
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     const [r1, s1] = nextPseudoRandom(state.seed);
     const [r2, s2] = nextPseudoRandom(s1);
     state.seed = s2;
 
-    // Keep left-of-center sanctuary stage zone clear of the right-side ShowcaseCard
-    const candX = (r1 - 0.62) * 0.85 * h;
-    const candZ = (r2 - 0.5) * 0.48 * h;
+    const candX = minX + r1 * (maxX - minX);
+    const candZ = minZ + r2 * (maxZ - minZ);
     const dist = Math.hypot(candX - state.currentX, candZ - state.currentZ);
     bestX = candX;
     bestZ = candZ;
-    if (dist >= 0.28 * h) break;
+    if (dist >= 0.3 * h) break;
   }
 
-  state.roamTargetX = clamp(bestX, -0.58 * h, 0.26 * h);
-  state.roamTargetZ = clamp(bestZ, -0.32 * h, 0.32 * h);
-  state.idleFacingYaw = clamp(-state.roamTargetX * 0.35, -0.24, 0.24);
+  state.roamTargetX = clamp(bestX, minX, maxX);
+  state.roamTargetZ = clamp(bestZ, minZ, maxZ);
+  // On arrival, face warmly toward the monitor/camera at (0, camZ)
+  state.idleFacingYaw = clamp(Math.atan2(-state.roamTargetX, 2.8 - state.roamTargetZ), -0.38, 0.38);
 }
 
-/** Trigger an interactive full-body stage action (walk, dance, wave, or spin). */
+/** Choose Luna's next self-directed action intelligently, avoiding back-to-back repeats. */
+function pickAutonomousDecision(state: AutonomousAgentState): AvatarAction {
+  const weightedPool: ReadonlyArray<{ action: AvatarAction; weight: number }> = [
+    { action: 'walk', weight: 32 },
+    { action: 'catpose', weight: 15 },
+    { action: 'wave', weight: 13 },
+    { action: 'dance', weight: 11 },
+    { action: 'jump', weight: 9 },
+    { action: 'bow', weight: 7 },
+    { action: 'stretch', weight: 7 },
+    { action: 'spin', weight: 6 },
+  ];
+
+  const eligible = weightedPool.filter((entry) => entry.action !== state.lastAutoAction);
+  const totalWeight = eligible.reduce((sum, e) => sum + e.weight, 0);
+  const [r, nextSeed] = nextPseudoRandom(state.seed);
+  state.seed = nextSeed;
+
+  let cursor = r * totalWeight;
+  for (const entry of eligible) {
+    cursor -= entry.weight;
+    if (cursor <= 0) {
+      return entry.action;
+    }
+  }
+  return 'walk';
+}
+
+/** Trigger an interactive or autonomous full-body stage action. */
 export function triggerAgentAction(
   state: AutonomousAgentState,
   action: AvatarAction,
   elapsed: number,
   modelHeight: number,
+  options?: { isAutonomous?: boolean; isShowcaseOpen?: boolean },
 ): void {
+  const isAutonomous = Boolean(options?.isAutonomous);
+  const isShowcaseOpen = options?.isShowcaseOpen ?? true;
+  state.lastDecisionAutonomous = isAutonomous;
+
+  if (isAutonomous) {
+    state.lastAutoAction = action;
+  }
+
   if (action === 'walk') {
     state.activeEmote = null;
-    pickWalkDestination(state, modelHeight);
-    state.nextRoamShiftAt = elapsed + 8.5;
+    pickWalkDestination(state, modelHeight, isShowcaseOpen);
+    state.nextDecisionAt = elapsed + 8.5;
     return;
   }
 
-  const durations: Record<Exclude<AvatarAction, 'walk'>, number> = {
-    dance: 6.8,
-    wave: 3.2,
-    spin: 2.2,
-  };
-
-  // Stop walking in place cleanly when starting a dance/wave/spin emote
+  // Stop walking cleanly in place when starting an expressive emote
   state.roamTargetX = state.currentX;
   state.roamTargetZ = state.currentZ;
+  state.isHoldingMonitorGaze = true;
   state.activeEmote = {
     kind: action,
     startedAt: elapsed,
-    durationSec: durations[action],
+    durationSec: EMOTE_DURATIONS[action],
     startYaw: state.currentYaw,
+    isAutonomous,
   };
+  state.nextDecisionAt = elapsed + EMOTE_DURATIONS[action] + 5.8;
+}
+
+/** Detect natural Persian action requests inside chat messages so Luna reacts physically too. */
+export function detectPersianActionIntent(message: string): AvatarAction | null {
+  const normalized = message.trim().toLowerCase();
+  if (!normalized) return null;
+
+  if (/رقص|برقص|دنس|قر بده|بزن برقص/.test(normalized)) return 'dance';
+  if (/قدم بزن|راه برو|بگرد|بچرخ تو محیط|بیا جلو|برو کنار/.test(normalized)) return 'walk';
+  if (/ژست گربه|گربه\s?ای|میو|پنجول|پت/.test(normalized)) return 'catpose';
+  if (/بپر|پرش|خوشحالی کن|هورا/.test(normalized)) return 'jump';
+  if (/تعظیم|احترام|خوشامد/.test(normalized)) return 'bow';
+  if (/کشش|ریلکس|نرمش|خستگی/.test(normalized)) return 'stretch';
+  if (/بچرخ|چرخ بزن|دور بزن|۳۶۰|360/.test(normalized)) return 'spin';
+  if (/دست تکون|بای\s?بای|خداحافظ|سلام کن/.test(normalized)) return 'wave';
+  return null;
 }
 
 /**
  * Pure-logic sentient agent & full-body animation choreographer:
- * - Real bipedal walking locomotion around the sanctuary stage
- * - Joyful interactive & lively emotes (dance, wave, spin)
- * - Curiosity gaze, natural breathing, and expressive speech gestures
+ * - Strong, warm monitor/viewer eye contact locked onto live camera coordinates
+ * - Smart autonomous decision engine (chooses where to walk & which animation to perform)
+ * - 8 expressive full-body animations (walk, dance, wave, spin, bow, jump, catpose, stretch)
  */
 export function stepAutonomousAgent(
   state: AutonomousAgentState,
@@ -211,17 +339,34 @@ export function stepAutonomousAgent(
     speechEnergy,
     modelHeight,
     cardYaw,
+    autonomousMode = true,
+    isShowcaseOpen = true,
+    cameraX = 0.08,
+    cameraY,
+    cameraZ = 3.0,
+    headBaseY,
   } = input;
 
   const safeDt = clamp(dt || 0.016, 0.001, 0.05);
   const h = clamp(modelHeight || 1.45, 0.55, 2.2);
 
-  // Expire completed emote cleanly
+  // Direction from Luna's current stage position straight toward the live monitor/camera lens
+  const toCamX = cameraX - state.currentX;
+  const toCamZ = Math.max(0.8, cameraZ - state.currentZ);
+  const monitorFacingYaw = clamp(Math.atan2(toCamX, toCamZ), -0.52, 0.52);
+  const verticalEyeOffset =
+    typeof cameraY === 'number' && typeof headBaseY === 'number'
+      ? clamp((cameraY - headBaseY) * 0.45, -0.22, 0.22)
+      : 0.02;
+
+  // Expire completed emote cleanly and return warmly to monitor eye contact
   if (state.activeEmote && elapsed >= state.activeEmote.startedAt + state.activeEmote.durationSec) {
     state.activeEmote = null;
+    state.isHoldingMonitorGaze = true;
+    state.idleFacingYaw = monitorFacingYaw;
   }
 
-  // Periodically pick a new autonomous gaze point
+  // Periodically refresh subtle natural gaze micro-saccades (82% direct monitor eye contact!)
   if (elapsed >= state.nextGazeShiftAt) {
     const [r1, s1] = nextPseudoRandom(state.seed);
     const [r2, s2] = nextPseudoRandom(s1);
@@ -229,24 +374,21 @@ export function stepAutonomousAgent(
     const [r4, s4] = nextPseudoRandom(s3);
     state.seed = s4;
 
-    if (r1 < 0.45) {
-      state.gazeTargetX = (r2 - 0.5) * 0.24;
-      state.gazeTargetY = (r3 - 0.45) * 0.14;
-      state.curiosityRoll = (r2 - 0.5) * 0.08;
+    if (r1 < 0.82) {
+      // Attentive monitor eye contact with tiny living micro-saccades around the viewer's eyes
+      state.isHoldingMonitorGaze = true;
+      state.gazeTargetX = (r2 - 0.5) * 0.08;
+      state.gazeTargetY = (r3 - 0.46) * 0.06;
+      state.curiosityRoll = (r2 - 0.5) * 0.065;
+      state.nextGazeShiftAt = elapsed + 2.8 + r4 * 3.0;
     } else {
-      state.gazeTargetX = (r2 - 0.5) * 1.1;
-      state.gazeTargetY = (r3 - 0.42) * 0.48;
-      state.curiosityRoll = (r2 - 0.5) * 0.12;
+      // Brief curious glance around the sanctuary, then quickly back to the viewer
+      state.isHoldingMonitorGaze = false;
+      state.gazeTargetX = (r2 - 0.5) * 0.72;
+      state.gazeTargetY = (r3 - 0.42) * 0.34;
+      state.curiosityRoll = (r2 - 0.5) * 0.1;
+      state.nextGazeShiftAt = elapsed + 1.4 + r4 * 1.1;
     }
-    state.nextGazeShiftAt = elapsed + 2.2 + r4 * 3.0;
-  }
-
-  // Autonomous stage stroll when idle (not speaking, thinking, or emoting)
-  if (!state.activeEmote && !isSpeaking && !isThinking && elapsed >= state.nextRoamShiftAt) {
-    const [rDelay, sNext] = nextPseudoRandom(state.seed);
-    state.seed = sNext;
-    pickWalkDestination(state, h);
-    state.nextRoamShiftAt = elapsed + 7.5 + rDelay * 5.5;
   }
 
   // --- 1. REAL BIPEDAL WALKING LOCOMOTION ---
@@ -255,32 +397,56 @@ export function stepAutonomousAgent(
   const distToTarget = Math.hypot(dx, dz);
   const shouldWalk = !state.activeEmote && distToTarget > 0.035 * h;
 
-  const targetWalkBlend = shouldWalk ? 1 : 0;
+  // --- 2. SMART AUTONOMOUS DECISION ENGINE ---
+  if (
+    autonomousMode &&
+    !state.activeEmote &&
+    !shouldWalk &&
+    !isSpeaking &&
+    !isThinking &&
+    !isGlancingAtCard &&
+    elapsed >= state.nextDecisionAt
+  ) {
+    const chosenAction = pickAutonomousDecision(state);
+    const [rDelay, sNext] = nextPseudoRandom(state.seed);
+    state.seed = sNext;
+    triggerAgentAction(state, chosenAction, elapsed, h, {
+      isAutonomous: true,
+      isShowcaseOpen,
+    });
+    if (chosenAction === 'walk') {
+      state.nextDecisionAt = elapsed + 7.2 + rDelay * 4.2;
+    } else {
+      state.nextDecisionAt = elapsed + EMOTE_DURATIONS[chosenAction] + 5.2 + rDelay * 4.5;
+    }
+  }
+
+  // Re-evaluate walking after potential autonomous decision
+  const postDx = state.roamTargetX - state.currentX;
+  const postDz = state.roamTargetZ - state.currentZ;
+  const postDist = Math.hypot(postDx, postDz);
+  const isWalkingNow = !state.activeEmote && postDist > 0.035 * h;
+
+  const targetWalkBlend = isWalkingNow ? 1 : 0;
   state.walkBlend += (targetWalkBlend - state.walkBlend) * (1 - Math.exp(-7 * safeDt));
 
-  if (shouldWalk) {
-    // World heading yaw (0 = +Z toward camera, +PI/2 = +X viewer right)
-    const walkHeading = Math.atan2(dx, dz);
+  if (isWalkingNow) {
+    const walkHeading = Math.atan2(postDx, postDz);
     state.currentYaw = lerpAngle(state.currentYaw, walkHeading, 1 - Math.exp(-5.5 * safeDt));
 
-    const speed = 0.36 * h; // graceful anime stroll speed
-    const stepDist = Math.min(distToTarget, speed * safeDt);
-    state.currentX += (dx / distToTarget) * stepDist;
-    state.currentZ += (dz / distToTarget) * stepDist;
-    state.walkPhase += safeDt * 6.4; // crisp, cute step cadence
+    const speed = 0.36 * h;
+    const stepDist = Math.min(postDist, speed * safeDt);
+    state.currentX += (postDx / postDist) * stepDist;
+    state.currentZ += (postDz / postDist) * stepDist;
+    state.walkPhase += safeDt * 6.4;
   } else if (state.walkBlend > 0.01) {
     state.walkPhase += safeDt * 3.2 * state.walkBlend;
   }
 
-  // --- 2. DETERMINE ACTIVE ATTENTION / ACTION MODE ---
+  // --- 3. DETERMINE ACTIVE ATTENTION / ACTION MODE ---
   if (state.activeEmote) {
-    state.mode =
-      state.activeEmote.kind === 'dance'
-        ? 'dancing'
-        : state.activeEmote.kind === 'wave'
-          ? 'waving'
-          : 'spinning';
-  } else if (shouldWalk) {
+    state.mode = EMOTE_TO_MODE[state.activeEmote.kind];
+  } else if (isWalkingNow) {
     state.mode = 'walking';
   } else if (isGlancingAtCard) {
     state.mode = 'inspect-card';
@@ -294,20 +460,21 @@ export function stepAutonomousAgent(
     state.mode = 'explore';
   }
 
-  // --- 3. BASE IDLE / SPEECH / GAZE CHOREOGRAPHY ---
+  // --- 4. BASE IDLE / SPEECH / MONITOR EYE-CONTACT CHOREOGRAPHY ---
   const breath = Math.sin(elapsed * 1.65);
   const weightShift = Math.sin(elapsed * 0.62);
 
   let lookX = state.gazeTargetX;
-  let lookY = state.gazeTargetY;
-  let desiredYaw = state.idleFacingYaw;
+  let lookY = state.gazeTargetY + verticalEyeOffset;
+  let eyeContactStrength = state.isHoldingMonitorGaze ? 0.94 : 0.25;
+  let desiredYaw = monitorFacingYaw;
   let headRollRight = state.curiosityRoll;
   let rootY = Math.abs(Math.sin(elapsed * 1.24)) * 0.004 * h;
 
   let hipsRollRight = weightShift * 0.025;
-  let spineYaw = weightShift * 0.035;
+  let spineYaw = weightShift * 0.032;
   let spinePitchDown = breath * 0.014;
-  let spineRollRight = weightShift * 0.028;
+  let spineRollRight = weightShift * 0.025;
   let chestPitchDown = breath * 0.02;
 
   const talkAmp = isSpeaking ? 0.55 + speechEnergy * 0.9 : isThinking ? 0.28 : 0.08;
@@ -338,52 +505,54 @@ export function stepAutonomousAgent(
     const positiveYaw = Math.abs(cardYaw || 0.24);
     lookX = 0.85;
     lookY = -0.04;
+    eyeContactStrength = 0.08;
     desiredYaw = positiveYaw * 0.65;
     headRollRight = 0.065;
   } else if (state.mode === 'thinking') {
-    lookX = 0.42 * Math.sin(elapsed * 0.75);
-    lookY = 0.26 + Math.sin(elapsed * 1.1) * 0.06;
+    lookX = 0.26 * Math.sin(elapsed * 0.75);
+    lookY = 0.18 + Math.sin(elapsed * 1.1) * 0.05;
+    eyeContactStrength = 0.48;
+    desiredYaw = monitorFacingYaw;
     headRollRight = 0.095 * Math.cos(elapsed * 0.55);
   } else if (state.mode === 'speaking') {
-    const talkDrift = Math.sin(elapsed * 0.95) * 0.18;
-    lookX = clamp(pointerAgeSec < 5 ? pointerX * 0.42 + talkDrift : talkDrift, -0.55, 0.55);
-    lookY = clamp(pointerAgeSec < 5 ? pointerY * 0.22 : 0.04, -0.25, 0.28);
-    desiredYaw = clamp(lookX * 0.22, -0.22, 0.22);
-    headRollRight = Math.sin(elapsed * 1.85) * 0.06;
+    // High-presence presenter eye contact directly with the viewer on the monitor
+    const talkDrift = Math.sin(elapsed * 0.85) * 0.07;
+    lookX = clamp(pointerAgeSec < 5 ? pointerX * 0.24 + talkDrift : talkDrift, -0.32, 0.32);
+    lookY = clamp(pointerAgeSec < 5 ? pointerY * 0.14 + verticalEyeOffset : verticalEyeOffset, -0.2, 0.22);
+    eyeContactStrength = 0.96;
+    desiredYaw = clamp(monitorFacingYaw + lookX * 0.16, -0.42, 0.42);
+    headRollRight = Math.sin(elapsed * 1.85) * 0.055;
     spinePitchDown += 0.022 * speechEnergy;
   } else if (state.mode === 'engage-user') {
-    lookX = clamp(pointerX * 0.88, -0.92, 0.92);
-    lookY = clamp(pointerY * 0.44, -0.42, 0.44);
-    desiredYaw = clamp(pointerX * 0.2 + state.idleFacingYaw * 0.35, -0.28, 0.28);
-    headRollRight = clamp(pointerX * 0.06 + Math.sin(elapsed * 0.7) * 0.03, -0.1, 0.1);
+    // Blend pointer tracking with strong center-monitor eye connection
+    lookX = clamp(pointerX * 0.58, -0.68, 0.68);
+    lookY = clamp(pointerY * 0.34 + verticalEyeOffset, -0.34, 0.36);
+    eyeContactStrength = 0.86;
+    desiredYaw = clamp(monitorFacingYaw + pointerX * 0.16, -0.42, 0.42);
+    headRollRight = clamp(pointerX * 0.055 + Math.sin(elapsed * 0.7) * 0.025, -0.09, 0.09);
   }
 
-  // Smoothly turn back toward desiredYaw when not actively walking or spinning
-  if (!shouldWalk && state.activeEmote?.kind !== 'spin') {
-    state.currentYaw = lerpAngle(state.currentYaw, desiredYaw, 1 - Math.exp(-3.4 * safeDt));
+  // Smoothly turn back toward monitorFacingYaw when not actively walking or spinning
+  if (!isWalkingNow && state.activeEmote?.kind !== 'spin') {
+    state.currentYaw = lerpAngle(state.currentYaw, desiredYaw, 1 - Math.exp(-3.8 * safeDt));
   }
 
-  // --- 4. BLEND IN REAL BIPEDAL WALKING GAIT ---
+  // --- 5. BLEND IN REAL BIPEDAL WALKING GAIT ---
   if (state.walkBlend > 0.005) {
     const wb = state.walkBlend;
     const stride = Math.sin(state.walkPhase);
     const liftPhase = Math.cos(state.walkPhase);
 
-    // Cute anime walking stride (left & right legs alternate cleanly)
     const walkLeftLeg = stride * 0.36;
     const walkRightLeg = -stride * 0.36;
-    // Anatomical backward knee bend during leg swing
     const walkLeftKnee = Math.max(0, -liftPhase) * 0.44 + 0.05;
     const walkRightKnee = Math.max(0, liftPhase) * 0.44 + 0.05;
     const walkLeftFoot = -walkLeftKnee * 0.35;
     const walkRightFoot = -walkRightKnee * 0.35;
 
-    // Counter-swinging arms
     const walkLeftArmF = -stride * 0.26 + 0.06;
     const walkRightArmF = stride * 0.26 + 0.06;
     const walkElbow = 0.28 + Math.abs(stride) * 0.1;
-
-    // Bouncy vertical step bob & lively hip/shoulder sway
     const stepBob = Math.abs(Math.sin(state.walkPhase)) * 0.024 * h;
 
     leftLegForward = leftLegForward * (1 - wb) + walkLeftLeg * wb;
@@ -406,22 +575,21 @@ export function stepAutonomousAgent(
     spinePitchDown = spinePitchDown * (1 - wb) + 0.045 * wb;
     headRollRight = headRollRight * (1 - wb) - stride * 0.045 * wb;
 
-    // Look curiously ahead in walking direction (or warmly glance back at viewer)
-    lookX = clamp(Math.sin(state.currentYaw) * 0.75, -0.7, 0.7);
-    lookY = 0.02;
+    // While strolling across the sanctuary, glance warmly toward the monitor/viewer like a live host!
+    lookX = clamp(toCamX * 0.25, -0.35, 0.35);
+    lookY = verticalEyeOffset + 0.02;
+    eyeContactStrength = 0.68;
   }
 
-  // --- 5. JOYFUL FULL-BODY EMOTE CHOREOGRAPHY (DANCE / WAVE / SPIN) ---
+  // --- 6. RICH 7-EMOTE FULL-BODY CHOREOGRAPHY ---
   if (state.activeEmote) {
     const emoteAge = elapsed - state.activeEmote.startedAt;
     const progress = clamp(emoteAge / state.activeEmote.durationSec, 0, 1);
-    // Smooth ease-in and ease-out envelope so emotes blend like butter
-    const fadeIn = clamp(emoteAge / 0.35, 0, 1);
-    const fadeOut = clamp((state.activeEmote.durationSec - emoteAge) / 0.45, 0, 1);
-    const env = fadeIn * fadeIn * (3 - 2 * fadeIn) * (fadeOut * fadeOut * (3 - 2 * fadeOut));
+    const fadeIn = smoothstep(0, 0.35, emoteAge);
+    const fadeOut = smoothstep(0, 0.45, state.activeEmote.durationSec - emoteAge);
+    const env = fadeIn * fadeOut;
 
     if (state.activeEmote.kind === 'dance') {
-      // Rhythmic ~122 BPM joyful anime idol groove!
       const beat = emoteAge * 6.4;
       const halfBeat = beat * 0.5;
       const bounce = Math.abs(Math.sin(beat));
@@ -434,14 +602,12 @@ export function stepAutonomousAgent(
       spinePitchDown = (0.04 + bounce * 0.04) * env;
       headRollRight = sway * 0.16 * env;
 
-      // Rhythmic alternating knee bend & playful foot tap
       const kneePulse = (1 - bounce) * 0.24 * env;
       leftKneeBend = kneePulse + Math.max(0, sway) * 0.18 * env;
       rightKneeBend = kneePulse + Math.max(0, -sway) * 0.18 * env;
       leftLegForward = Math.max(0, sway) * 0.22 * env;
       rightLegForward = Math.max(0, -sway) * 0.22 * env;
 
-      // Alternating upbeat anime idol arm waves
       leftArmLift = (0.62 + Math.max(0, Math.sin(beat)) * 0.68) * env;
       rightArmLift = (0.62 + Math.max(0, -Math.sin(beat)) * 0.68) * env;
       leftArmForward = (0.28 + Math.cos(halfBeat) * 0.18) * env;
@@ -451,12 +617,12 @@ export function stepAutonomousAgent(
       leftForearmTilt = Math.sin(beat) * 0.28 * env;
       rightForearmTilt = -Math.sin(beat) * 0.28 * env;
 
-      lookX = sway * 0.25;
-      lookY = 0.08 + bounce * 0.06;
+      lookX = sway * 0.1;
+      lookY = verticalEyeOffset + 0.04;
+      eyeContactStrength = 0.96;
       emoteHappyBoost = 0.62 * env;
       emoteRelaxedBoost = 0.26 * env;
     } else if (state.activeEmote.kind === 'wave') {
-      // Adorable warm greeting wave with right arm raised & swaying!
       const waveOsc = Math.sin(emoteAge * 8.5);
       rightArmLift = 1.48 * env;
       rightArmForward = 0.34 * env;
@@ -470,12 +636,12 @@ export function stepAutonomousAgent(
       hipsRollRight = -0.07 * env;
       spineRollRight = 0.06 * env;
       headRollRight = 0.13 * env + waveOsc * 0.03 * env;
-      lookX = 0.05;
-      lookY = 0.06;
+      lookX = 0.02;
+      lookY = verticalEyeOffset + 0.03;
+      eyeContactStrength = 0.98;
       emoteHappyBoost = 0.58 * env;
       emoteRelaxedBoost = 0.22 * env;
     } else if (state.activeEmote.kind === 'spin') {
-      // Silky cubic-in-out 360-degree anime twirl with floating arms!
       const eased =
         progress < 0.5
           ? 4 * progress * progress * progress
@@ -492,19 +658,161 @@ export function stepAutonomousAgent(
       leftKneeBend = 0.14 * env;
       rightKneeBend = 0.08 * env;
       headRollRight = 0.1 * env;
+      eyeContactStrength = progress > 0.7 ? 0.92 : 0.35;
       emoteHappyBoost = 0.65 * env;
       emoteRelaxedBoost = 0.24 * env;
+    } else if (state.activeEmote.kind === 'bow') {
+      // Graceful Japanese/Persian anime presenter bow & warm eye-contact return
+      const bowCurve = Math.sin(progress * Math.PI);
+      const bowDepth = bowCurve * bowCurve;
+
+      spinePitchDown = 0.34 * bowDepth;
+      chestPitchDown = 0.24 * bowDepth;
+      headRollRight = 0.03 * env;
+
+      // Tuck arms politely softly near waist/front during bow
+      leftArmLift = 0.06 * env;
+      rightArmLift = 0.06 * env;
+      leftArmForward = 0.22 * bowDepth;
+      rightArmForward = 0.22 * bowDepth;
+      leftElbowBend = 0.55 * bowDepth + 0.18 * env;
+      rightElbowBend = 0.55 * bowDepth + 0.18 * env;
+
+      leftKneeBend = 0.08 * bowDepth;
+      rightKneeBend = 0.08 * bowDepth;
+      rootY = -0.014 * h * bowDepth;
+
+      lookX = 0;
+      lookY = verticalEyeOffset - 0.12 * bowDepth;
+      eyeContactStrength = 0.95 - bowDepth * 0.45;
+      emoteHappyBoost = 0.42 * env;
+      emoteRelaxedBoost = 0.32 * env;
+    } else if (state.activeEmote.kind === 'jump') {
+      // Energetic joyful anime double-hop with knee crouch anticipation & V-arms celebration!
+      const hopPhase = (progress * 2) % 1; // 2 joyful hops
+      let jumpY = 0;
+      let crouch = 0;
+      let airLift = 0;
+
+      if (hopPhase < 0.22) {
+        // Anticipation squash
+        const t = smoothstep(0, 0.22, hopPhase);
+        crouch = Math.sin(t * Math.PI * 0.5);
+        jumpY = -0.042 * h * crouch;
+      } else if (hopPhase < 0.78) {
+        // Parabolic airborne hop arc!
+        const t = (hopPhase - 0.22) / 0.56;
+        airLift = Math.sin(t * Math.PI);
+        jumpY = airLift * 0.18 * h;
+      } else {
+        // Soft springy landing absorption
+        const t = (hopPhase - 0.78) / 0.22;
+        crouch = Math.sin((1 - t) * Math.PI * 0.5) * 0.75;
+        jumpY = -0.032 * h * crouch;
+      }
+
+      rootY = jumpY * env;
+      leftKneeBend = (crouch * 0.48 + airLift * 0.36) * env;
+      rightKneeBend = (crouch * 0.48 + airLift * 0.28) * env;
+      leftLegForward = (crouch * 0.22 + airLift * 0.14) * env;
+      rightLegForward = (crouch * 0.22 - airLift * 0.06) * env;
+      leftFootPitch = -airLift * 0.25 * env;
+      rightFootPitch = -airLift * 0.25 * env;
+
+      // Cheerful V-celebration arm raise on liftoff
+      leftArmLift = (0.35 + airLift * 1.18) * env;
+      rightArmLift = (0.35 + airLift * 1.18) * env;
+      leftArmForward = (0.18 + airLift * 0.22) * env;
+      rightArmForward = (0.18 + airLift * 0.22) * env;
+      leftElbowBend = (0.42 - airLift * 0.18) * env;
+      rightElbowBend = (0.42 - airLift * 0.18) * env;
+
+      spinePitchDown = (crouch * 0.12 - airLift * 0.08) * env;
+      headRollRight = Math.sin(progress * Math.PI * 4) * 0.09 * env;
+      lookX = 0;
+      lookY = verticalEyeOffset + 0.04;
+      eyeContactStrength = 0.98;
+      emoteHappyBoost = 0.68 * env;
+      emoteRelaxedBoost = 0.24 * env;
+    } else if (state.activeEmote.kind === 'catpose') {
+      // Adorable signature cat-girl neko-paw pose! Both paws tucked cute near chest/cheeks
+      const pawBob = Math.sin(emoteAge * 5.2);
+      const sway = Math.sin(emoteAge * 2.6);
+
+      leftArmLift = (0.58 + pawBob * 0.08) * env;
+      rightArmLift = (0.62 - pawBob * 0.08) * env;
+      leftArmForward = (0.64 + pawBob * 0.06) * env;
+      rightArmForward = (0.64 - pawBob * 0.06) * env;
+      leftElbowBend = (1.18 + pawBob * 0.1) * env;
+      rightElbowBend = (1.18 - pawBob * 0.1) * env;
+      leftForearmTilt = (0.28 + pawBob * 0.16) * env;
+      rightForearmTilt = (0.28 - pawBob * 0.16) * env;
+
+      hipsRollRight = sway * 0.11 * env;
+      spineRollRight = -sway * 0.08 * env;
+      spinePitchDown = 0.05 * env;
+      headRollRight = (0.16 + sway * 0.06) * env;
+      leftKneeBend = (0.08 + Math.max(0, sway) * 0.1) * env;
+      rightKneeBend = (0.08 + Math.max(0, -sway) * 0.1) * env;
+      rootY = Math.abs(pawBob) * 0.014 * h * env;
+
+      lookX = 0;
+      lookY = verticalEyeOffset + 0.03;
+      eyeContactStrength = 1.0;
+      emoteHappyBoost = 0.66 * env;
+      emoteRelaxedBoost = 0.3 * env;
+    } else if (state.activeEmote.kind === 'stretch') {
+      // Cozy graceful overhead stretch & happy relaxed exhale
+      const reach = Math.sin(progress * Math.PI);
+      const stretchPeak = Math.pow(reach, 0.75);
+      const sway = Math.sin(emoteAge * 1.9);
+
+      leftArmLift = 1.56 * stretchPeak * env;
+      rightArmLift = 1.56 * stretchPeak * env;
+      leftArmForward = 0.16 * stretchPeak * env;
+      rightArmForward = 0.16 * stretchPeak * env;
+      leftElbowBend = (0.28 - 0.14 * stretchPeak) * env;
+      rightElbowBend = (0.28 - 0.14 * stretchPeak) * env;
+      leftForearmTilt = -0.14 * stretchPeak * env;
+      rightForearmTilt = -0.14 * stretchPeak * env;
+
+      // Gentle chest lift / light upper-back arch
+      spinePitchDown = -0.1 * stretchPeak * env;
+      chestPitchDown = -0.12 * stretchPeak * env;
+      spineRollRight = sway * 0.07 * stretchPeak * env;
+      hipsRollRight = -sway * 0.05 * stretchPeak * env;
+      headRollRight = sway * 0.1 * env;
+      rootY = 0.022 * h * stretchPeak * env;
+
+      lookX = sway * 0.08;
+      lookY = verticalEyeOffset + 0.08 * stretchPeak;
+      eyeContactStrength = 0.88;
+      emoteHappyBoost = 0.32 * env;
+      emoteRelaxedBoost = 0.42 * env;
     }
   }
 
   // Playful head-touch bounce
   if (isHeadTouched) {
     headRollRight = 0.11 + Math.sin(elapsed * 13) * 0.09;
+    eyeContactStrength = 0.98;
   }
 
+  // Compute head orientation factoring in monitor direction when eyeContactStrength is high
+  const monitorHeadYawOffset = clamp(monitorFacingYaw - state.currentYaw, -0.45, 0.45);
+  const blendedHeadYaw =
+    monitorHeadYawOffset * eyeContactStrength +
+    (lookX * 0.36 - state.currentYaw * 0.25) * (1 - eyeContactStrength * 0.65);
+
   const speechNod = speechEnergy > 0.03 ? Math.sin(elapsed * 5.8) * 0.042 * speechEnergy : 0;
-  const headYaw = clamp(lookX * 0.36 - state.currentYaw * 0.35, -0.42, 0.42);
+  const headYaw = clamp(blendedHeadYaw, -0.44, 0.44);
   const headPitchDown = clamp(-lookY * 0.26 + speechNod, -0.26, 0.26);
+
+  const activeAction: AvatarAction | null = state.activeEmote
+    ? state.activeEmote.kind
+    : isWalkingNow
+      ? 'walk'
+      : null;
 
   return {
     rootX: state.currentX,
@@ -514,6 +822,7 @@ export function stepAutonomousAgent(
     lookWorldX: lookX * 1.35,
     lookWorldY: lookY * 0.72,
     lookWorldZ: 2.4,
+    eyeContactStrength,
     headYaw,
     headPitchDown,
     headRollRight,
@@ -538,5 +847,11 @@ export function stepAutonomousAgent(
     rightFootPitch,
     emoteHappyBoost,
     emoteRelaxedBoost,
+    liveStatus: {
+      mode: state.mode,
+      activeAction,
+      labelFa: MODE_LABELS_FA[state.mode],
+      isAutonomousDecision: state.lastDecisionAutonomous && activeAction !== null,
+    },
   };
 }
