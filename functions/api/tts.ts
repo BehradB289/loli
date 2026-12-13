@@ -1,4 +1,14 @@
 import type { CharacterConfig } from '../../src/types/presenter';
+import {
+  buildLiveTtsSystemInstruction,
+  buildTtsCacheKey,
+  buildTtsModelChain,
+  DEFAULT_TTS_SPEED,
+  DEFAULT_TTS_VOICE,
+  parseSampleRate,
+  wrapLiveSpeakTurn,
+  wrapPcmChunksToWav,
+} from '../../src/lib/ttsRouting';
 
 interface Env {
   GEMINI_API_KEY?: string;
@@ -12,37 +22,23 @@ interface Env {
 interface PagesContext {
   request: Request;
   env: Env;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
-const DEFAULT_TTS_MODEL_CHAIN: ReadonlyArray<{ model: string; useSpeechMetadata: boolean }> = [
-  { model: 'gemini-3.8-flash-tts', useSpeechMetadata: true },
-  { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: true },
-  { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: false },
-  { model: 'gemini-2.5-flash-preview-tts', useSpeechMetadata: false },
-];
-
-const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{2,80}$/;
-
-function buildTtsModelChain(envModelRaw?: string): Array<{ model: string; useSpeechMetadata: boolean }> {
-  const custom = envModelRaw?.trim() || '';
-  const chain: Array<{ model: string; useSpeechMetadata: boolean }> = [];
-  if (custom && SAFE_MODEL_RE.test(custom)) {
-    const preferMetadata = !/2\.5/i.test(custom);
-    chain.push({ model: custom, useSpeechMetadata: preferMetadata });
-    if (preferMetadata) {
-      chain.push({ model: custom, useSpeechMetadata: false });
-    }
-  }
-  for (const item of DEFAULT_TTS_MODEL_CHAIN) {
-    if (!chain.some((c) => c.model === item.model && c.useSpeechMetadata === item.useSpeechMetadata)) {
-      chain.push(item);
-    }
-  }
-  return chain;
+interface CfWebSocket {
+  accept: () => void;
+  send: (data: string) => void;
+  close: (code?: number, reason?: string) => void;
+  addEventListener: (type: string, listener: (event: unknown) => void) => void;
 }
 
-const CHOSEN_VOICE = 'Leda';
-const CHOSEN_SPEED = 1.03;
+interface CfCacheStorage {
+  default?: {
+    match: (request: Request | string) => Promise<Response | undefined>;
+    put: (request: Request | string, response: Response) => Promise<void>;
+  };
+}
+
 const DIRECTOR_PROMPT =
   'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
 
@@ -62,67 +58,230 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
-function parseSampleRate(mimeType?: string): number {
-  if (!mimeType) return 24000;
-  const match = mimeType.match(/rate=(\d+)/i);
-  return match ? Number(match[1]) || 24000 : 24000;
+function decodeWsMessageData(data: unknown): string {
+  if (typeof data === 'string') return data;
+  if (data instanceof ArrayBuffer) {
+    return new TextDecoder().decode(new Uint8Array(data));
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new TextDecoder().decode(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+  }
+  return '';
 }
 
-function geminiAudioToWavBytes(base64Data: string, mimeType?: string): Uint8Array {
-  const rawBytes = base64ToUint8Array(base64Data);
-  const isAlreadyWav =
-    rawBytes.length >= 12 &&
-    rawBytes[0] === 0x52 &&
-    rawBytes[1] === 0x49 &&
-    rawBytes[2] === 0x46 &&
-    rawBytes[3] === 0x46;
+interface TtsSynthesisResult {
+  ok: boolean;
+  status: number;
+  wavBytes?: Uint8Array;
+  error?: string;
+}
 
-  if (isAlreadyWav || mimeType?.toLowerCase().includes('audio/wav')) {
-    return rawBytes;
+async function requestGeminiLiveTts(
+  apiKey: string,
+  model: string,
+  text: string,
+  voiceName: string,
+  directorPrompt: string,
+): Promise<TtsSynthesisResult> {
+  const wsHttpUrl = `https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${encodeURIComponent(apiKey)}`;
+
+  let ws: CfWebSocket | null = null;
+  try {
+    const upgradeRes = (await fetch(wsHttpUrl, {
+      headers: {
+        Upgrade: 'websocket',
+        'User-Agent': 'aistudio-build',
+      },
+    })) as Response & { webSocket?: CfWebSocket };
+
+    if (!upgradeRes.webSocket) {
+      const errText = await upgradeRes.text().catch(() => '');
+      return {
+        ok: false,
+        status: upgradeRes.status || 502,
+        error: errText || 'WebSocket upgrade rejected',
+      };
+    }
+
+    ws = upgradeRes.webSocket;
+    ws.accept();
+  } catch (err) {
+    return {
+      ok: false,
+      status: 502,
+      error: err instanceof Error ? err.message : 'WebSocket connect failed',
+    };
   }
 
-  const sampleRate = parseSampleRate(mimeType);
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-  const dataSize = rawBytes.length;
+  return new Promise<TtsSynthesisResult>((resolve) => {
+    const pcmChunks: Uint8Array[] = [];
+    let sampleRate = 24000;
+    let settled = false;
+    let contentSent = false;
 
-  const wav = new Uint8Array(44 + dataSize);
-  const view = new DataView(wav.buffer);
+    const finish = (res: TtsSynthesisResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      try {
+        ws?.close(1000, 'done');
+      } catch {
+        // Ignore close errors
+      }
+      resolve(res);
+    };
 
-  const writeAscii = (offset: number, value: string) => {
-    for (let i = 0; i < value.length; i++) {
-      view.setUint8(offset + i, value.charCodeAt(i));
+    const timeoutId = setTimeout(() => {
+      if (pcmChunks.length > 0) {
+        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
+      } else {
+        finish({ ok: false, status: 504, error: 'Live API TTS timeout' });
+      }
+    }, 15000);
+
+    const sendSpeakTurn = () => {
+      if (contentSent) return;
+      contentSent = true;
+      try {
+        ws?.send(
+          JSON.stringify({
+            clientContent: {
+              turns: [
+                {
+                  role: 'user',
+                  parts: [{ text: wrapLiveSpeakTurn(text) }],
+                },
+              ],
+              turnComplete: true,
+            },
+          }),
+        );
+      } catch (err) {
+        finish({
+          ok: false,
+          status: 502,
+          error: err instanceof Error ? err.message : 'Failed to send Live TTS content',
+        });
+      }
+    };
+
+    ws!.addEventListener('message', (rawEvent) => {
+      const event = rawEvent as { data?: unknown };
+      const textPayload = decodeWsMessageData(event.data);
+      if (!textPayload) return;
+
+      let msg: {
+        setupComplete?: unknown;
+        error?: { code?: number; message?: string };
+        serverContent?: {
+          turnComplete?: boolean;
+          generationComplete?: boolean;
+          modelTurn?: {
+            parts?: Array<{
+              inlineData?: { data?: string; mimeType?: string };
+            }>;
+          };
+        };
+      };
+
+      try {
+        msg = JSON.parse(textPayload) as typeof msg;
+      } catch {
+        return;
+      }
+
+      if (msg.error) {
+        finish({
+          ok: false,
+          status: msg.error.code || 502,
+          error: msg.error.message || 'Live API error payload',
+        });
+        return;
+      }
+
+      if (msg.setupComplete !== undefined) {
+        sendSpeakTurn();
+        return;
+      }
+
+      const parts = msg.serverContent?.modelTurn?.parts ?? [];
+      for (const part of parts) {
+        if (part.inlineData?.data) {
+          if (part.inlineData.mimeType) {
+            sampleRate = parseSampleRate(part.inlineData.mimeType);
+          }
+          pcmChunks.push(base64ToUint8Array(part.inlineData.data));
+        }
+      }
+
+      if (msg.serverContent?.turnComplete || (msg.serverContent?.generationComplete && pcmChunks.length > 0)) {
+        if (pcmChunks.length > 0) {
+          finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
+        } else {
+          finish({ ok: false, status: 502, error: 'Live API turn completed without audio' });
+        }
+      }
+    });
+
+    ws!.addEventListener('close', (rawEvent) => {
+      const closeEvt = rawEvent as { code?: number; reason?: string };
+      if (pcmChunks.length > 0) {
+        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
+      } else {
+        const status = closeEvt.code === 1007 ? 400 : closeEvt.code === 1008 ? 403 : 502;
+        finish({
+          ok: false,
+          status,
+          error: closeEvt.reason || `Live WS closed (${closeEvt.code ?? 0})`,
+        });
+      }
+    });
+
+    ws!.addEventListener('error', () => {
+      if (pcmChunks.length > 0) {
+        finish({ ok: true, status: 200, wavBytes: wrapPcmChunksToWav(pcmChunks, sampleRate) });
+      } else {
+        finish({ ok: false, status: 502, error: 'Live WS error' });
+      }
+    });
+
+    try {
+      ws!.send(
+        JSON.stringify({
+          setup: {
+            model: `models/${model}`,
+            generationConfig: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
+              },
+            },
+            systemInstruction: {
+              parts: [{ text: buildLiveTtsSystemInstruction(directorPrompt) }],
+            },
+          },
+        }),
+      );
+    } catch (err) {
+      finish({
+        ok: false,
+        status: 502,
+        error: err instanceof Error ? err.message : 'Failed to send Live setup',
+      });
     }
-  };
-
-  writeAscii(0, 'RIFF');
-  view.setUint32(4, 36 + dataSize, true);
-  writeAscii(8, 'WAVE');
-  writeAscii(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, byteRate, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, bitsPerSample, true);
-  writeAscii(36, 'data');
-  view.setUint32(40, dataSize, true);
-  wav.set(rawBytes, 44);
-
-  return wav;
+  });
 }
 
-async function requestGeminiTts(
+async function requestGeminiUnaryTts(
   apiKey: string,
   model: string,
   text: string,
   voiceName: string,
   directorPrompt: string,
   useSpeechMetadata: boolean,
-): Promise<{ ok: boolean; status: number; data?: string; mimeType?: string; error?: string }> {
+): Promise<TtsSynthesisResult> {
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const parts = useSpeechMetadata
@@ -131,7 +290,10 @@ async function requestGeminiTts(
 
   const response = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'aistudio-build',
+    },
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
       generationConfig: {
@@ -165,11 +327,14 @@ async function requestGeminiTts(
     return { ok: false, status: 502, error: 'Empty audio response from Gemini TTS' };
   }
 
+  const rawBytes = base64ToUint8Array(audioPart.inlineData.data);
+  const sampleRate = parseSampleRate(audioPart.inlineData.mimeType);
+  const wavBytes = wrapPcmChunksToWav([rawBytes], sampleRate);
+
   return {
     ok: true,
     status: 200,
-    data: audioPart.inlineData.data,
-    mimeType: audioPart.inlineData.mimeType,
+    wavBytes,
   };
 }
 
@@ -232,41 +397,81 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const envPrompt = context.env.TTS_DIRECTOR_PROMPT?.trim();
   const envSpeed = Number(context.env.TTS_SPEED);
 
-  const voiceName = envVoice || reqBody.voiceName || character.voiceName || CHOSEN_VOICE;
+  const voiceName = envVoice || reqBody.voiceName || character.voiceName || DEFAULT_TTS_VOICE;
   const directorPrompt = envPrompt || reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
   const speed =
     (Number.isFinite(envSpeed) && envSpeed > 0.5 && envSpeed < 2.0 ? envSpeed : null) ||
-    Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) ||
-    CHOSEN_SPEED;
+    Number(reqBody.speakingRate ?? character.speakingRate ?? DEFAULT_TTS_SPEED) ||
+    DEFAULT_TTS_SPEED;
 
   const ttsModelChain = buildTtsModelChain(context.env.TTS_MODEL);
+  const dspHeader = {
+    speed,
+    warmthDb: character.audioDsp?.warmthDb ?? 0.5,
+    clarityDb: character.audioDsp?.clarityGainDb ?? 1.5,
+    airDb: character.audioDsp?.airDb ?? 2.5,
+  };
+
+  // Edge Cache lookup (serves repeated Persian showcase items & greetings in <15ms with 0 API quota)
+  const edgeCache = (globalThis as unknown as { caches?: CfCacheStorage }).caches?.default;
+  const cacheKey = buildTtsCacheKey({
+    modelScope: ttsModelChain[0]?.model || 'gemini-4-live',
+    voiceName,
+    speed,
+    directorPrompt,
+    text,
+  });
+  const cacheReq = new Request(`https://luna-tts-cache.internal/audio/${cacheKey}.wav`, {
+    method: 'GET',
+  });
+
+  if (edgeCache) {
+    try {
+      const cached = await edgeCache.match(cacheReq);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set('X-TTS-Cache', 'HIT');
+        hitHeaders.set('X-Audio-Dsp', JSON.stringify(dspHeader));
+        return new Response(cached.body, {
+          status: 200,
+          headers: hitHeaders,
+        });
+      }
+    } catch {
+      // Cache lookup failure is non-fatal
+    }
+  }
 
   try {
     let lastError = '';
     let selectedModel = '';
-    let result: { ok: boolean; status: number; data?: string; mimeType?: string; error?: string } = {
-      ok: false,
-      status: 503,
-    };
+    let selectedTransport = '';
+    let result: TtsSynthesisResult = { ok: false, status: 503 };
 
     for (const candidate of ttsModelChain) {
-      result = await requestGeminiTts(
-        apiKey,
-        candidate.model,
-        text,
-        voiceName,
-        directorPrompt,
-        candidate.useSpeechMetadata,
-      );
-      if (result.ok && result.data) {
+      result =
+        candidate.transport === 'live'
+          ? await requestGeminiLiveTts(apiKey, candidate.model, text, voiceName, directorPrompt)
+          : await requestGeminiUnaryTts(
+              apiKey,
+              candidate.model,
+              text,
+              voiceName,
+              directorPrompt,
+              candidate.useSpeechMetadata,
+            );
+
+      if (result.ok && result.wavBytes && result.wavBytes.byteLength > 44) {
         selectedModel = candidate.model;
+        selectedTransport = candidate.transport;
         break;
       }
+
       lastError = `${candidate.model}:${result.status}`;
-      if (result.status === 401 || result.status === 403) break;
+      if (result.status === 401) break;
     }
 
-    if (!result.ok || !result.data) {
+    if (!result.ok || !result.wavBytes || result.wavBytes.byteLength <= 44) {
       return jsonResponse(
         {
           fallbackToBrowserTTS: true,
@@ -277,24 +482,32 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       );
     }
 
-    const wavBytes = geminiAudioToWavBytes(result.data, result.mimeType);
-    const dspHeader = {
-      speed,
-      warmthDb: character.audioDsp?.warmthDb ?? 0.5,
-      clarityDb: character.audioDsp?.clarityGainDb ?? 1.5,
-      airDb: character.audioDsp?.airDb ?? 2.5,
+    const audioBody = result.wavBytes.slice().buffer;
+    const responseHeaders = {
+      'Content-Type': 'audio/wav',
+      'Cache-Control': 'public, max-age=604800',
+      'X-Voice-Preset': 'gemini-kawaii-light',
+      'X-TTS-Model': selectedModel,
+      'X-TTS-Transport': selectedTransport,
+      'X-TTS-Cache': 'MISS',
+      'X-Audio-Dsp': JSON.stringify(dspHeader),
     };
 
-    return new Response(wavBytes.slice().buffer, {
+    const response = new Response(audioBody, {
       status: 200,
-      headers: {
-        'Content-Type': 'audio/wav',
-        'Cache-Control': 'public, max-age=86400',
-        'X-Voice-Preset': 'gemini-kawaii-light',
-        'X-TTS-Model': selectedModel,
-        'X-Audio-Dsp': JSON.stringify(dspHeader),
-      },
+      headers: responseHeaders,
     });
+
+    if (edgeCache) {
+      const putPromise = edgeCache.put(cacheReq, response.clone()).catch(() => undefined);
+      if (context.waitUntil) {
+        context.waitUntil(putPromise);
+      } else {
+        await putPromise;
+      }
+    }
+
+    return response;
   } catch {
     return jsonResponse(
       {

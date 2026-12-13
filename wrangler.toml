@@ -8,12 +8,21 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Non-secret model & voice configuration (editable directly in Cloudflare Dashboard -> Settings -> Variables and Secrets)
-# IMPORTANT: Never put secret API keys here! Add GEMINI_API_KEY (and optional LLM_API_KEY) as encrypted Secrets in Cloudflare Dashboard.
-[vars]
-LLM_BASE_URL = "http://16.192.220.89:20128/v1"
-LLM_MODEL = "b2-reader-combo"
-TTS_MODEL = "gemini-3.8-flash-tts"
-TTS_VOICE_NAME = "Leda"
-TTS_SPEED = "1.03"
-STT_MODEL = "gemini-3.5-flash-lite"
+# IMPORTANT: Do NOT define [vars] here!
+# Defining [vars] in wrangler.toml locks and overwrites Cloudflare Dashboard variables on every deploy.
+# Configure all optional variables and secrets directly in:
+# Cloudflare Dashboard -> Workers & Pages -> Settings -> Variables and Secrets
+#
+# Secrets (Encrypted):
+#   GEMINI_API_KEY       (Required for Gemini Live Audio TTS, STT, and Gemini Chat fallback)
+#   LLM_API_KEY          (Optional: API key for external OpenAI-compatible 9Router LLM)
+#
+# Variables (Plaintext, all optional — defaults are built into the worker):
+#   TTS_MODEL            (Default: "gemini-4-live" — Unlimited RPD Live API native audio)
+#   TTS_VOICE_NAME       (Default: "Leda")
+#   TTS_SPEED            (Default: "1.03")
+#   TTS_DIRECTOR_PROMPT  (Optional custom Persian voice direction)
+#   LLM_BASE_URL         (Default: "http://16.192.220.89:20128/v1" — HTTPS domain recommended on Cloudflare)
+#   LLM_MODEL            (Default: "b2-reader-combo")
+#   GEMINI_CHAT_MODEL    (Default: "gemini-4-hydrogen")
+#   STT_MODEL            (Default: "gemini-3.5-flash-lite")

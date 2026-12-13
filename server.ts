@@ -4,7 +4,7 @@ import multer from 'multer';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import type {
   CharacterConfig,
   ChatRequestBody,
@@ -18,6 +18,19 @@ import {
   retrieveKnowledgeChunks,
   sanitizeForTTS,
 } from './src/lib/persianText.ts';
+import {
+  buildGeminiChatModelChain,
+  buildLiveTtsSystemInstruction,
+  buildTtsCacheKey,
+  buildTtsModelChain,
+  DEFAULT_LIVE_TTS_MODEL,
+  DEFAULT_TTS_SPEED,
+  DEFAULT_TTS_VOICE,
+  isRawIpUrl,
+  parseSampleRate,
+  wrapLiveSpeakTurn,
+  wrapPcmChunksToWav,
+} from './src/lib/ttsRouting.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,6 +63,136 @@ const ttsAi = process.env.GEMINI_API_KEY
     })
   : null;
 
+const liveAi = ttsAi;
+
+const MAX_TTS_CACHE_ENTRIES = 120;
+const ttsMemoryCache = new Map<
+  string,
+  { wavBuffer: Buffer; model: string; transport: string }
+>();
+
+function getCachedTts(key: string) {
+  const hit = ttsMemoryCache.get(key);
+  if (!hit) return null;
+  ttsMemoryCache.delete(key);
+  ttsMemoryCache.set(key, hit);
+  return hit;
+}
+
+function setCachedTts(
+  key: string,
+  entry: { wavBuffer: Buffer; model: string; transport: string },
+) {
+  if (ttsMemoryCache.size >= MAX_TTS_CACHE_ENTRIES) {
+    const oldest = ttsMemoryCache.keys().next().value;
+    if (oldest) ttsMemoryCache.delete(oldest);
+  }
+  ttsMemoryCache.set(key, entry);
+}
+
+async function requestLiveTtsNode(
+  model: string,
+  text: string,
+  voiceName: string,
+  directorPrompt: string,
+): Promise<Buffer | null> {
+  if (!liveAi) return null;
+
+  return new Promise<Buffer | null>((resolve) => {
+    const pcmChunks: Uint8Array[] = [];
+    let sampleRate = 24000;
+    let settled = false;
+    let sessionRef: { close: () => void } | null = null;
+
+    const finish = (buf: Buffer | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
+      try {
+        sessionRef?.close();
+      } catch {
+        // Ignore close errors
+      }
+      resolve(buf);
+    };
+
+    const timeoutId = setTimeout(() => {
+      if (pcmChunks.length > 0) {
+        finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
+      } else {
+        finish(null);
+      }
+    }, 15000);
+
+    liveAi.live
+      .connect({
+        model,
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+          systemInstruction: buildLiveTtsSystemInstruction(directorPrompt),
+        },
+        callbacks: {
+          onmessage: (message: LiveServerMessage) => {
+            const parts = message.serverContent?.modelTurn?.parts ?? [];
+            for (const part of parts) {
+              if (part.inlineData?.data) {
+                if (part.inlineData.mimeType) {
+                  sampleRate = parseSampleRate(part.inlineData.mimeType);
+                }
+                const raw = Buffer.from(part.inlineData.data, 'base64');
+                pcmChunks.push(new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength));
+              }
+            }
+
+            if (
+              message.serverContent?.turnComplete ||
+              (message.serverContent?.generationComplete && pcmChunks.length > 0)
+            ) {
+              if (pcmChunks.length > 0) {
+                finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
+              } else {
+                finish(null);
+              }
+            }
+          },
+          onerror: () => {
+            if (pcmChunks.length > 0) {
+              finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
+            } else {
+              finish(null);
+            }
+          },
+          onclose: () => {
+            if (pcmChunks.length > 0) {
+              finish(Buffer.from(wrapPcmChunksToWav(pcmChunks, sampleRate)));
+            } else {
+              finish(null);
+            }
+          },
+        },
+      })
+      .then((session) => {
+        sessionRef = session;
+        if (settled) {
+          session.close();
+          return;
+        }
+        session.sendClientContent({
+          turns: [{ role: 'user', parts: [{ text: wrapLiveSpeakTurn(text) }] }],
+          turnComplete: true,
+        });
+      })
+      .catch(() => {
+        finish(null);
+      });
+  });
+}
+
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 12 * 1024 * 1024 },
@@ -67,40 +210,8 @@ async function readPublicJson<T>(filename: string, fallback: T): Promise<T> {
 }
 
 function ensureWavBuffer(rawBuffer: Buffer, mimeType?: string): Buffer {
-  const isWav =
-    rawBuffer.length >= 12 &&
-    rawBuffer[0] === 0x52 &&
-    rawBuffer[1] === 0x49 &&
-    rawBuffer[2] === 0x46 &&
-    rawBuffer[3] === 0x46;
-
-  if (isWav || mimeType?.toLowerCase().includes('audio/wav')) {
-    return rawBuffer;
-  }
-
-  const rateMatch = mimeType?.match(/rate=(\d+)/i);
-  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
-  const numChannels = 1;
-  const bitsPerSample = 16;
-  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
-  const blockAlign = (numChannels * bitsPerSample) / 8;
-  const header = Buffer.alloc(44);
-
-  header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + rawBuffer.length, 4);
-  header.write('WAVE', 8, 'ascii');
-  header.write('fmt ', 12, 'ascii');
-  header.writeUInt32LE(16, 16);
-  header.writeUInt16LE(1, 20);
-  header.writeUInt16LE(numChannels, 22);
-  header.writeUInt32LE(sampleRate, 24);
-  header.writeUInt32LE(byteRate, 28);
-  header.writeUInt16LE(blockAlign, 32);
-  header.writeUInt16LE(bitsPerSample, 34);
-  header.write('data', 36, 'ascii');
-  header.writeUInt32LE(rawBuffer.length, 40);
-
-  return Buffer.concat([header, rawBuffer]);
+  const bytes = new Uint8Array(rawBuffer.buffer, rawBuffer.byteOffset, rawBuffer.byteLength);
+  return Buffer.from(wrapPcmChunksToWav([bytes], parseSampleRate(mimeType)));
 }
 
 async function createServer() {
@@ -117,11 +228,25 @@ async function createServer() {
       }),
       readPublicJson<ShowcaseItem[]>('items.json', []),
     ]);
+    const llmBaseUrl = (process.env.LLM_BASE_URL || DEFAULT_LLM_BASE_URL).replace(/\/$/, '');
+    const ttsChain = buildTtsModelChain(process.env.TTS_MODEL);
+    const geminiChatChain = buildGeminiChatModelChain(process.env.GEMINI_CHAT_MODEL);
     res.json({
       ok: true,
       hasLlmKey: Boolean(process.env.LLM_API_KEY?.trim() && process.env.LLM_API_KEY.trim() !== 'YOUR_LLM_API_KEY'),
       hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()),
       hasAssets: true,
+      activeConfig: {
+        llmBaseUrl,
+        isRawIpLlmUrl: isRawIpUrl(llmBaseUrl),
+        llmModel: process.env.LLM_MODEL?.trim() || DEFAULT_LLM_MODEL,
+        geminiChatModel: geminiChatChain[0],
+        ttsModel: ttsChain[0]?.model || DEFAULT_LIVE_TTS_MODEL,
+        ttsTransport: ttsChain[0]?.transport || 'live',
+        ttsVoiceName: process.env.TTS_VOICE_NAME?.trim() || DEFAULT_TTS_VOICE,
+        ttsSpeed: process.env.TTS_SPEED?.trim() || String(DEFAULT_TTS_SPEED),
+        sttModel: process.env.STT_MODEL?.trim() || 'gemini-3.5-flash-lite',
+      },
       knowledgeChunks: knowledgeIndex.totalChunks || knowledgeIndex.chunks?.length || 0,
       itemsCount: items.length,
     });
@@ -253,38 +378,42 @@ async function createServer() {
       }
     }
 
-    // 2. Server-Side Gemini SDK fallback
+    // 2. Server-Side Gemini SDK fallback cascade
     if (ai) {
-      try {
-        const contents = [
-          ...safeHistory.map((turn) => ({
-            role: turn.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: turn.content }],
-          })),
-          { role: 'user', parts: [{ text: rawMessage }] },
-        ];
+      const contents = [
+        ...safeHistory.map((turn) => ({
+          role: turn.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: turn.content }],
+        })),
+        { role: 'user', parts: [{ text: rawMessage }] },
+      ];
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction: systemPrompt,
-            responseMimeType: 'application/json',
-          },
-        });
-
-        const rawText = response.text || '';
-        const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
-        if (structured.reply) {
-          res.json({
-            reply: structured.reply,
-            suggestions: structured.suggestions,
-            sources,
+      for (const model of buildGeminiChatModelChain(process.env.GEMINI_CHAT_MODEL)) {
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents,
+            config: {
+              systemInstruction: systemPrompt,
+              responseMimeType: 'application/json',
+            },
           });
-          return;
+
+          const rawText = response.text || '';
+          const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
+          if (structured.reply) {
+            res.setHeader('X-Chat-Provider', model);
+            res.json({
+              reply: structured.reply,
+              suggestions: structured.suggestions,
+              sources,
+              provider: model,
+            });
+            return;
+          }
+        } catch (err) {
+          console.warn(`[server /api/chat] Gemini fallback error (${model}):`, (err as Error)?.message);
         }
-      } catch (err) {
-        console.warn('[server /api/chat] Gemini fallback error:', (err as Error)?.message);
       }
     }
 
@@ -298,7 +427,7 @@ async function createServer() {
     });
   });
 
-  // POST /api/tts — Gemini kawaii-light / Leda TTS
+  // POST /api/tts — Unlimited-RPD Gemini Live API Native Audio + LRU Cache + Standard TTS Fallback
   app.post('/api/tts', async (req, res) => {
     if (!ttsAi) {
       res.status(503).json({
@@ -316,7 +445,7 @@ async function createServer() {
       speakingRate?: number;
     };
 
-    const text = typeof reqBody.text === 'string' ? reqBody.text.trim() : '';
+    const text = typeof reqBody.text === 'string' ? reqBody.text.trim().slice(0, 1800) : '';
     if (!text) {
       res.status(400).json({ error: 'متن برای تبدیل به گفتار خالی است.' });
       return;
@@ -326,7 +455,6 @@ async function createServer() {
     const envVoice = process.env.TTS_VOICE_NAME?.trim();
     const envPrompt = process.env.TTS_DIRECTOR_PROMPT?.trim();
     const envSpeed = Number(process.env.TTS_SPEED);
-    const envModel = process.env.TTS_MODEL?.trim() || '';
 
     const voiceName = envVoice || reqBody.voiceName || character.voiceName || CHOSEN_VOICE;
     const directorPrompt = envPrompt || reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
@@ -335,7 +463,36 @@ async function createServer() {
       Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) ||
       CHOSEN_SPEED;
 
-    const tryModel = async (model: string, useMetadata: boolean) => {
+    const candidates = buildTtsModelChain(process.env.TTS_MODEL);
+    const dspHeader = JSON.stringify({
+      speed,
+      warmthDb: character.audioDsp?.warmthDb ?? 0.5,
+      clarityDb: character.audioDsp?.clarityGainDb ?? 1.5,
+      airDb: character.audioDsp?.airDb ?? 2.5,
+    });
+
+    const cacheKey = buildTtsCacheKey({
+      modelScope: candidates[0]?.model || DEFAULT_LIVE_TTS_MODEL,
+      voiceName,
+      speed,
+      directorPrompt,
+      text,
+    });
+
+    const cached = getCachedTts(cacheKey);
+    if (cached) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.setHeader('X-Voice-Preset', 'gemini-kawaii-light');
+      res.setHeader('X-TTS-Model', cached.model);
+      res.setHeader('X-TTS-Transport', cached.transport);
+      res.setHeader('X-TTS-Cache', 'HIT');
+      res.setHeader('X-Audio-Dsp', dspHeader);
+      res.status(200).send(cached.wavBuffer);
+      return;
+    }
+
+    const tryUnaryModel = async (model: string, useMetadata: boolean): Promise<Buffer | null> => {
       const response = await ttsAi.models.generateContent({
         model,
         contents: [
@@ -358,37 +515,28 @@ async function createServer() {
 
       const part = response.candidates?.[0]?.content?.parts?.find((p) => p.inlineData?.data);
       if (!part?.inlineData?.data) return null;
-      return {
-        data: part.inlineData.data,
-        mimeType: part.inlineData.mimeType,
-      };
+      return ensureWavBuffer(Buffer.from(part.inlineData.data, 'base64'), part.inlineData.mimeType);
     };
 
     try {
-      const candidates: Array<{ model: string; useMetadata: boolean }> = [];
-      if (envModel && /^[a-zA-Z0-9._-]{2,80}$/.test(envModel)) {
-        const preferMeta = !/2\.5/i.test(envModel);
-        candidates.push({ model: envModel, useMetadata: preferMeta });
-        if (preferMeta) candidates.push({ model: envModel, useMetadata: false });
-      }
-      for (const fallback of [
-        { model: 'gemini-3.8-flash-tts', useMetadata: true },
-        { model: 'gemini-3.8-flash-lite-tts', useMetadata: true },
-        { model: 'gemini-3.8-flash-lite-tts', useMetadata: false },
-        { model: 'gemini-2.5-flash-preview-tts', useMetadata: false },
-      ]) {
-        if (!candidates.some((c) => c.model === fallback.model && c.useMetadata === fallback.useMetadata)) {
-          candidates.push(fallback);
+      let wavBuffer: Buffer | null = null;
+      let selectedModel = '';
+      let selectedTransport = '';
+
+      for (const candidate of candidates) {
+        wavBuffer =
+          candidate.transport === 'live'
+            ? await requestLiveTtsNode(candidate.model, text, voiceName, directorPrompt).catch(() => null)
+            : await tryUnaryModel(candidate.model, candidate.useSpeechMetadata).catch(() => null);
+
+        if (wavBuffer && wavBuffer.byteLength > 44) {
+          selectedModel = candidate.model;
+          selectedTransport = candidate.transport;
+          break;
         }
       }
 
-      let audioResult: { data: string; mimeType?: string } | null = null;
-      for (const candidate of candidates) {
-        audioResult = await tryModel(candidate.model, candidate.useMetadata).catch(() => null);
-        if (audioResult) break;
-      }
-
-      if (!audioResult) {
+      if (!wavBuffer || wavBuffer.byteLength <= 44) {
         res.status(503).json({
           fallbackToBrowserTTS: true,
           error: 'سرویس صوتی جمینای پاسخ صوتی بازنگرداند.',
@@ -396,19 +544,19 @@ async function createServer() {
         return;
       }
 
-      const wavBuffer = ensureWavBuffer(Buffer.from(audioResult.data, 'base64'), audioResult.mimeType);
+      setCachedTts(cacheKey, {
+        wavBuffer,
+        model: selectedModel,
+        transport: selectedTransport,
+      });
+
       res.setHeader('Content-Type', 'audio/wav');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Cache-Control', 'public, max-age=604800');
       res.setHeader('X-Voice-Preset', 'gemini-kawaii-light');
-      res.setHeader(
-        'X-Audio-Dsp',
-        JSON.stringify({
-          speed,
-          warmthDb: character.audioDsp?.warmthDb ?? 0.5,
-          clarityDb: character.audioDsp?.clarityGainDb ?? 1.5,
-          airDb: character.audioDsp?.airDb ?? 2.5,
-        }),
-      );
+      res.setHeader('X-TTS-Model', selectedModel);
+      res.setHeader('X-TTS-Transport', selectedTransport);
+      res.setHeader('X-TTS-Cache', 'MISS');
+      res.setHeader('X-Audio-Dsp', dspHeader);
       res.status(200).send(wavBuffer);
     } catch {
       res.status(503).json({

@@ -11,11 +11,14 @@ import {
   sanitizeForTTS,
 } from '../../src/lib/persianText';
 
+import { buildGeminiChatModelChain } from '../../src/lib/ttsRouting';
+
 interface Env {
   LLM_BASE_URL?: string;
   LLM_API_KEY?: string;
   LLM_MODEL?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_CHAT_MODEL?: string;
   ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> };
 }
 
@@ -26,14 +29,14 @@ interface PagesContext {
 
 const DEFAULT_LLM_BASE_URL = 'http://16.192.220.89:20128/v1';
 const DEFAULT_LLM_MODEL = 'b2-reader-combo';
-const GEMINI_CHAT_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'] as const;
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...(extraHeaders || {}),
     },
   });
 }
@@ -150,6 +153,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const hasGeminiKey = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
 
   let lastDiagnostic = '';
+  let routerStatus = hasLlmKey ? 'not_attempted' : 'skipped_no_llm_key';
 
   // 1. Primary External 9Router OpenAI-Compatible LLM Brain
   if (hasLlmKey && llmApiKey) {
@@ -183,23 +187,34 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
         const content = data.choices?.[0]?.message?.content || '';
         const structured = parseStructuredChatReply(content, items, activeItem?.id);
         if (structured.reply) {
-          return jsonResponse({
-            reply: structured.reply,
-            suggestions: structured.suggestions,
-            sources,
-            provider: '9router',
-          });
+          return jsonResponse(
+            {
+              reply: structured.reply,
+              suggestions: structured.suggestions,
+              sources,
+              provider: `9router:${llmModel}`,
+            },
+            200,
+            {
+              'X-Chat-Provider': `9router:${llmModel}`,
+              'X-9Router-Status': 'ok',
+            },
+          );
         }
         lastDiagnostic = 'LLM_EMPTY_REPLY';
+        routerStatus = 'empty_reply';
       } else {
         lastDiagnostic = `LLM_HTTP_${upstream.status}`;
+        routerStatus = `http_${upstream.status}`;
       }
     } catch {
       lastDiagnostic = 'LLM_NETWORK_ERROR';
+      routerStatus = 'network_unreachable';
     }
   }
 
-  // 2. Server-side Gemini Fallback Cascade (gemini-4-hydrogen -> gemini-3.5-flash-lite -> gemini-2.5-flash)
+  // 2. Server-side Gemini Fallback Cascade (custom GEMINI_CHAT_MODEL -> gemini-4-hydrogen -> gemini-3.5-flash-lite -> gemini-2.5-flash)
+  const geminiChatModels = buildGeminiChatModelChain(context.env.GEMINI_CHAT_MODEL);
   if (hasGeminiKey && geminiKey) {
     const contents = [
       ...safeHistory.map((turn) => ({
@@ -209,13 +224,16 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       { role: 'user', parts: [{ text: rawMessage }] },
     ];
 
-    for (const model of GEMINI_CHAT_MODELS) {
+    for (const model of geminiChatModels) {
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'aistudio-build',
+            },
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemPrompt }] },
               contents,
@@ -233,12 +251,19 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
           const structured = parseStructuredChatReply(rawText, items, activeItem?.id);
           if (structured.reply) {
-            return jsonResponse({
-              reply: structured.reply,
-              suggestions: structured.suggestions,
-              sources,
-              provider: model,
-            });
+            return jsonResponse(
+              {
+                reply: structured.reply,
+                suggestions: structured.suggestions,
+                sources,
+                provider: model,
+              },
+              200,
+              {
+                'X-Chat-Provider': model,
+                'X-9Router-Status': routerStatus,
+              },
+            );
           }
           lastDiagnostic = `GEMINI_EMPTY_${model}`;
         } else {
