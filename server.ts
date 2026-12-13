@@ -323,9 +323,17 @@ async function createServer() {
     }
 
     const character = await readPublicJson<Partial<CharacterConfig>>('character.json', {});
-    const voiceName = reqBody.voiceName || character.voiceName || process.env.TTS_VOICE_NAME || CHOSEN_VOICE;
-    const directorPrompt = reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
-    const speed = Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) || CHOSEN_SPEED;
+    const envVoice = process.env.TTS_VOICE_NAME?.trim();
+    const envPrompt = process.env.TTS_DIRECTOR_PROMPT?.trim();
+    const envSpeed = Number(process.env.TTS_SPEED);
+    const envModel = process.env.TTS_MODEL?.trim() || '';
+
+    const voiceName = envVoice || reqBody.voiceName || character.voiceName || CHOSEN_VOICE;
+    const directorPrompt = envPrompt || reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
+    const speed =
+      (Number.isFinite(envSpeed) && envSpeed > 0.5 && envSpeed < 2.0 ? envSpeed : null) ||
+      Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) ||
+      CHOSEN_SPEED;
 
     const tryModel = async (model: string, useMetadata: boolean) => {
       const response = await ttsAi.models.generateContent({
@@ -357,15 +365,27 @@ async function createServer() {
     };
 
     try {
-      let audioResult = await tryModel('gemini-3.8-flash-tts', true).catch(() => null);
-      if (!audioResult) {
-        audioResult = await tryModel('gemini-3.8-flash-lite-tts', true).catch(() => null);
+      const candidates: Array<{ model: string; useMetadata: boolean }> = [];
+      if (envModel && /^[a-zA-Z0-9._-]{2,80}$/.test(envModel)) {
+        const preferMeta = !/2\.5/i.test(envModel);
+        candidates.push({ model: envModel, useMetadata: preferMeta });
+        if (preferMeta) candidates.push({ model: envModel, useMetadata: false });
       }
-      if (!audioResult) {
-        audioResult = await tryModel('gemini-3.8-flash-lite-tts', false).catch(() => null);
+      for (const fallback of [
+        { model: 'gemini-3.8-flash-tts', useMetadata: true },
+        { model: 'gemini-3.8-flash-lite-tts', useMetadata: true },
+        { model: 'gemini-3.8-flash-lite-tts', useMetadata: false },
+        { model: 'gemini-2.5-flash-preview-tts', useMetadata: false },
+      ]) {
+        if (!candidates.some((c) => c.model === fallback.model && c.useMetadata === fallback.useMetadata)) {
+          candidates.push(fallback);
+        }
       }
-      if (!audioResult) {
-        audioResult = await tryModel('gemini-2.5-flash-preview-tts', false).catch(() => null);
+
+      let audioResult: { data: string; mimeType?: string } | null = null;
+      for (const candidate of candidates) {
+        audioResult = await tryModel(candidate.model, candidate.useMetadata).catch(() => null);
+        if (audioResult) break;
       }
 
       if (!audioResult) {

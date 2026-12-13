@@ -603,9 +603,9 @@ export function AvatarHead({
       const freeTargetY = worldHeadY + pose.lookWorldY;
       const freeTargetZ = worldHeadZ + pose.lookWorldZ;
 
-      // Direct monitor/viewer eye-contact point (live camera lens + subtle living micro-saccade)
-      const camTargetX = state.camera.position.x + pose.lookWorldX * 0.16;
-      const camTargetY = state.camera.position.y + pose.lookWorldY * 0.22;
+      // Direct dead-center monitor/viewer eye-contact point (live camera lens!)
+      const camTargetX = state.camera.position.x + pose.lookWorldX * 0.04;
+      const camTargetY = state.camera.position.y + pose.lookWorldY * 0.08;
       const camTargetZ = state.camera.position.z;
 
       const ec = pose.eyeContactStrength;
@@ -806,8 +806,10 @@ export function AvatarHead({
       );
     }
 
-    // 6. Update VRM SpringBone physics (cat ears, bangs, hair, tail)
+    // 6. Sync world matrices first so vrm.lookAt reads zero-lag head & monitor-lens positions, then update SpringBones
     if (vrm) {
+      moverGroupRef.current?.updateMatrixWorld(true);
+      lookAtTargetRef.current?.updateMatrixWorld(true);
       vrm.update(dt);
     }
   });

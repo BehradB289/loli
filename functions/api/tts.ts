@@ -2,7 +2,10 @@ import type { CharacterConfig } from '../../src/types/presenter';
 
 interface Env {
   GEMINI_API_KEY?: string;
+  TTS_MODEL?: string;
   TTS_VOICE_NAME?: string;
+  TTS_SPEED?: string;
+  TTS_DIRECTOR_PROMPT?: string;
   ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> };
 }
 
@@ -11,12 +14,32 @@ interface PagesContext {
   env: Env;
 }
 
-const TTS_MODEL_CHAIN: ReadonlyArray<{ model: string; useSpeechMetadata: boolean }> = [
+const DEFAULT_TTS_MODEL_CHAIN: ReadonlyArray<{ model: string; useSpeechMetadata: boolean }> = [
   { model: 'gemini-3.8-flash-tts', useSpeechMetadata: true },
   { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: true },
   { model: 'gemini-3.8-flash-lite-tts', useSpeechMetadata: false },
   { model: 'gemini-2.5-flash-preview-tts', useSpeechMetadata: false },
 ];
+
+const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{2,80}$/;
+
+function buildTtsModelChain(envModelRaw?: string): Array<{ model: string; useSpeechMetadata: boolean }> {
+  const custom = envModelRaw?.trim() || '';
+  const chain: Array<{ model: string; useSpeechMetadata: boolean }> = [];
+  if (custom && SAFE_MODEL_RE.test(custom)) {
+    const preferMetadata = !/2\.5/i.test(custom);
+    chain.push({ model: custom, useSpeechMetadata: preferMetadata });
+    if (preferMetadata) {
+      chain.push({ model: custom, useSpeechMetadata: false });
+    }
+  }
+  for (const item of DEFAULT_TTS_MODEL_CHAIN) {
+    if (!chain.some((c) => c.model === item.model && c.useSpeechMetadata === item.useSpeechMetadata)) {
+      chain.push(item);
+    }
+  }
+  return chain;
+}
 
 const CHOSEN_VOICE = 'Leda';
 const CHOSEN_SPEED = 1.03;
@@ -205,9 +228,18 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     // Use defaults
   }
 
-  const voiceName = reqBody.voiceName || character.voiceName || context.env.TTS_VOICE_NAME || CHOSEN_VOICE;
-  const directorPrompt = reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
-  const speed = Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) || CHOSEN_SPEED;
+  const envVoice = context.env.TTS_VOICE_NAME?.trim();
+  const envPrompt = context.env.TTS_DIRECTOR_PROMPT?.trim();
+  const envSpeed = Number(context.env.TTS_SPEED);
+
+  const voiceName = envVoice || reqBody.voiceName || character.voiceName || CHOSEN_VOICE;
+  const directorPrompt = envPrompt || reqBody.directorPrompt || character.voiceDirectorPrompt || DIRECTOR_PROMPT;
+  const speed =
+    (Number.isFinite(envSpeed) && envSpeed > 0.5 && envSpeed < 2.0 ? envSpeed : null) ||
+    Number(reqBody.speakingRate ?? character.speakingRate ?? CHOSEN_SPEED) ||
+    CHOSEN_SPEED;
+
+  const ttsModelChain = buildTtsModelChain(context.env.TTS_MODEL);
 
   try {
     let lastError = '';
@@ -217,7 +249,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       status: 503,
     };
 
-    for (const candidate of TTS_MODEL_CHAIN) {
+    for (const candidate of ttsModelChain) {
       result = await requestGeminiTts(
         apiKey,
         candidate.model,

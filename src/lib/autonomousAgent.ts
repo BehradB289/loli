@@ -182,18 +182,18 @@ export function createAutonomousAgentState(initialSeed = 42197): AutonomousAgent
     mode: 'explore',
     nextGazeShiftAt: 2.8,
     nextDecisionAt: 6.2,
-    gazeTargetX: 0.02,
-    gazeTargetY: 0.01,
+    gazeTargetX: 0,
+    gazeTargetY: 0,
     isHoldingMonitorGaze: true,
-    currentX: -0.04,
-    currentZ: 0.0,
-    currentYaw: 0.02,
-    roamTargetX: -0.04,
-    roamTargetZ: 0.0,
-    idleFacingYaw: 0.02,
+    currentX: 0,
+    currentZ: 0,
+    currentYaw: 0,
+    roamTargetX: 0,
+    roamTargetZ: 0,
+    idleFacingYaw: 0,
     walkPhase: 0,
     walkBlend: 0,
-    curiosityRoll: 0.02,
+    curiosityRoll: 0,
     activeEmote: null,
     lastAutoAction: null,
     lastDecisionAutonomous: false,
@@ -341,7 +341,7 @@ export function stepAutonomousAgent(
     cardYaw,
     autonomousMode = true,
     isShowcaseOpen = true,
-    cameraX = 0.08,
+    cameraX = 0,
     cameraY,
     cameraZ = 3.0,
     headBaseY,
@@ -357,7 +357,7 @@ export function stepAutonomousAgent(
   const verticalEyeOffset =
     typeof cameraY === 'number' && typeof headBaseY === 'number'
       ? clamp((cameraY - headBaseY) * 0.45, -0.22, 0.22)
-      : 0.02;
+      : 0;
 
   // Expire completed emote cleanly and return warmly to monitor eye contact
   if (state.activeEmote && elapsed >= state.activeEmote.startedAt + state.activeEmote.durationSec) {
@@ -366,7 +366,7 @@ export function stepAutonomousAgent(
     state.idleFacingYaw = monitorFacingYaw;
   }
 
-  // Periodically refresh subtle natural gaze micro-saccades (82% direct monitor eye contact!)
+  // Periodically refresh subtle natural gaze micro-saccades (85% dead-center monitor eye contact!)
   if (elapsed >= state.nextGazeShiftAt) {
     const [r1, s1] = nextPseudoRandom(state.seed);
     const [r2, s2] = nextPseudoRandom(s1);
@@ -374,20 +374,20 @@ export function stepAutonomousAgent(
     const [r4, s4] = nextPseudoRandom(s3);
     state.seed = s4;
 
-    if (r1 < 0.82) {
-      // Attentive monitor eye contact with tiny living micro-saccades around the viewer's eyes
+    if (r1 < 0.85) {
+      // Attentive dead-center monitor eye contact with ultra-subtle symmetric living micro-saccades
       state.isHoldingMonitorGaze = true;
-      state.gazeTargetX = (r2 - 0.5) * 0.08;
-      state.gazeTargetY = (r3 - 0.46) * 0.06;
-      state.curiosityRoll = (r2 - 0.5) * 0.065;
-      state.nextGazeShiftAt = elapsed + 2.8 + r4 * 3.0;
+      state.gazeTargetX = (r2 - 0.5) * 0.03;
+      state.gazeTargetY = (r3 - 0.5) * 0.03;
+      state.curiosityRoll = (r2 - 0.5) * 0.05;
+      state.nextGazeShiftAt = elapsed + 3.0 + r4 * 3.0;
     } else {
       // Brief curious glance around the sanctuary, then quickly back to the viewer
       state.isHoldingMonitorGaze = false;
-      state.gazeTargetX = (r2 - 0.5) * 0.72;
-      state.gazeTargetY = (r3 - 0.42) * 0.34;
-      state.curiosityRoll = (r2 - 0.5) * 0.1;
-      state.nextGazeShiftAt = elapsed + 1.4 + r4 * 1.1;
+      state.gazeTargetX = (r2 - 0.5) * 0.65;
+      state.gazeTargetY = (r3 - 0.45) * 0.28;
+      state.curiosityRoll = (r2 - 0.5) * 0.09;
+      state.nextGazeShiftAt = elapsed + 1.3 + r4 * 1.0;
     }
   }
 
@@ -798,14 +798,28 @@ export function stepAutonomousAgent(
     eyeContactStrength = 0.98;
   }
 
-  // Compute head orientation factoring in monitor direction when eyeContactStrength is high
-  const monitorHeadYawOffset = clamp(monitorFacingYaw - state.currentYaw, -0.45, 0.45);
-  const blendedHeadYaw =
-    monitorHeadYawOffset * eyeContactStrength +
-    (lookX * 0.36 - state.currentYaw * 0.25) * (1 - eyeContactStrength * 0.65);
+  // Exact closed-form head & spine yaw so (rootYaw + spineYaw + headYaw) points dead-center at monitorFacingYaw
+  // with zero leftward bias or double-counting!
+  const finalSpineYaw =
+    eyeContactStrength >= 0.7
+      ? clamp(spineYaw, -0.22, 0.22)
+      : clamp(spineYaw + clamp(lookX * 0.36, -0.44, 0.44) * 0.18, -0.24, 0.24);
+
+  const exactHeadYawToMonitor = clamp(
+    monitorFacingYaw - state.currentYaw - finalSpineYaw,
+    -0.46,
+    0.46,
+  );
+  const freeHeadYaw = clamp(lookX * 0.36, -0.44, 0.44);
+  const headYaw = clamp(
+    exactHeadYawToMonitor * eyeContactStrength +
+      freeHeadYaw * (1 - eyeContactStrength) +
+      (state.mode === 'engage-user' ? clamp(pointerX * 0.18, -0.22, 0.22) : 0),
+    -0.46,
+    0.46,
+  );
 
   const speechNod = speechEnergy > 0.03 ? Math.sin(elapsed * 5.8) * 0.042 * speechEnergy : 0;
-  const headYaw = clamp(blendedHeadYaw, -0.44, 0.44);
   const headPitchDown = clamp(-lookY * 0.26 + speechNod, -0.26, 0.26);
 
   const activeAction: AvatarAction | null = state.activeEmote
@@ -827,7 +841,7 @@ export function stepAutonomousAgent(
     headPitchDown,
     headRollRight,
     hipsRollRight,
-    spineYaw: clamp(spineYaw + headYaw * 0.22, -0.24, 0.24),
+    spineYaw: finalSpineYaw,
     spinePitchDown,
     spineRollRight,
     chestPitchDown,

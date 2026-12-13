@@ -270,11 +270,10 @@ function StudioRigAndCamera({
     // Gentle optical parallax + subtle breathing float
     const parallaxX = pointerParallaxRef.current.x * 0.08;
     const parallaxY = -pointerParallaxRef.current.y * 0.04;
-    const subtleOffsetX = cameraMode === 'portrait' ? 0.04 : 0.1;
-
+    // Keep camera optically centered on X = 0 so Luna makes dead-center eye contact with the viewer
     _desiredCamPos.set(
-      subtleOffsetX + parallaxX + Math.sin(t * 0.35) * 0.025,
-      baseLookY + 0.06 + parallaxY + Math.cos(t * 0.42) * 0.015,
+      parallaxX + Math.sin(t * 0.35) * 0.015,
+      baseLookY + 0.03 + parallaxY + Math.cos(t * 0.42) * 0.012,
       targetZ,
     );
 
@@ -282,7 +281,7 @@ function StudioRigAndCamera({
     camera.position.y = THREE.MathUtils.damp(camera.position.y, _desiredCamPos.y, 3.8, dt);
     camera.position.z = THREE.MathUtils.damp(camera.position.z, _desiredCamPos.z, 3.8, dt);
 
-    _lookAtVec.set(subtleOffsetX * 0.55, baseLookY, 0);
+    _lookAtVec.set(0, baseLookY, 0);
     camera.lookAt(_lookAtVec);
 
     // Voice-reactive warm crimson-amber rim lighting harmonized with Luna's palette
@@ -465,7 +464,7 @@ export function Scene3D({
         shadows={!isSoftwareGl}
         dpr={isSoftwareGl ? 1 : [1, 2]}
         frameloop={isSoftwareGl ? 'demand' : 'always'}
-        camera={{ fov: 32, near: 0.05, far: 50, position: [0.1, 0.85, 3.2] }}
+        camera={{ fov: 32, near: 0.05, far: 50, position: [0, 0.85, 3.2] }}
         gl={{
           antialias: !isSoftwareGl,
           alpha: true,

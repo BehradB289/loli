@@ -362,3 +362,57 @@ test('detectPersianActionIntent recognizes natural Persian requests for all 8 an
   assert.equal(detectPersianActionIntent('برای مهمون‌ها دست تکون بده'), 'wave');
   assert.equal(detectPersianActionIntent('قیمت این محصول چقدره؟'), null);
 });
+
+test('dead-center monitor eye contact has zero leftward drift at center and off-center stage positions', () => {
+  const agent = createAutonomousAgentState(555);
+  // Test at center (x = 0, cameraX = 0)
+  const centerPose = stepAutonomousAgent(agent, {
+    elapsed: 1.0,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 10,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 1.4,
+    cardYaw: 0.2,
+    autonomousMode: false,
+    cameraX: 0,
+    cameraZ: 3.0,
+  });
+  const totalCenterYaw = centerPose.rootYaw + centerPose.spineYaw + centerPose.headYaw;
+  assert.ok(
+    Math.abs(totalCenterYaw) < 0.015,
+    `Expected dead-center total yaw near 0, got ${totalCenterYaw}`,
+  );
+
+  // Test standing 0.4m left of center: head + spine + root MUST sum cleanly toward camera at X=0
+  agent.currentX = -0.4;
+  agent.roamTargetX = -0.4;
+  const offCenterPose = stepAutonomousAgent(agent, {
+    elapsed: 1.2,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 10,
+    isSpeaking: true,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0.4,
+    modelHeight: 1.4,
+    cardYaw: 0.2,
+    autonomousMode: false,
+    cameraX: 0,
+    cameraZ: 3.0,
+  });
+  const expectedYaw = Math.atan2(0.4, 3.0);
+  const totalOffCenterYaw = offCenterPose.rootYaw + offCenterPose.spineYaw + offCenterPose.headYaw;
+  assert.ok(
+    Math.abs(totalOffCenterYaw - expectedYaw) < 0.025,
+    `Expected off-center total yaw ~${expectedYaw.toFixed(4)}, got ${totalOffCenterYaw.toFixed(4)}`,
+  );
+});

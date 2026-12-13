@@ -3,6 +3,7 @@ import { normalizePersianText } from '../../src/lib/persianText';
 
 interface Env {
   GEMINI_API_KEY?: string;
+  STT_MODEL?: string;
   ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> };
 }
 
@@ -166,12 +167,13 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const base64Audio = arrayBufferToBase64(audioBuffer);
   const mimeType = (audioField.type || 'audio/webm').split(';')[0];
 
-  const modelChain: AllowedGeminiModel[] = Array.from(
-    new Set<AllowedGeminiModel>([
-      primaryModel,
-      'gemini-3.5-transcribe',
-      'gemini-2.5-flash',
-    ]),
+  const envSttModel = context.env.STT_MODEL?.trim() || '';
+  const safeEnvModel = /^[a-zA-Z0-9._-]{2,80}$/.test(envSttModel) ? envSttModel : '';
+
+  const modelChain: string[] = Array.from(
+    new Set<string>(
+      [safeEnvModel, primaryModel, 'gemini-3.5-transcribe', 'gemini-2.5-flash'].filter(Boolean),
+    ),
   );
 
   try {

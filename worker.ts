@@ -16,7 +16,11 @@ export interface WorkerEnv {
   LLM_API_KEY?: string;
   LLM_MODEL?: string;
   GEMINI_API_KEY?: string;
+  TTS_MODEL?: string;
   TTS_VOICE_NAME?: string;
+  TTS_SPEED?: string;
+  TTS_DIRECTOR_PROMPT?: string;
+  STT_MODEL?: string;
   ASSETS?: { fetch: (input: RequestInfo | URL) => Promise<Response> };
 }
 
@@ -58,6 +62,12 @@ async function handleHealth(request: Request, env: WorkerEnv): Promise<Response>
       hasLlmKey: Boolean(env.LLM_API_KEY?.trim() && env.LLM_API_KEY.trim() !== 'YOUR_LLM_API_KEY'),
       hasGeminiKey: Boolean(env.GEMINI_API_KEY?.trim() && env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'),
       hasAssets: Boolean(env.ASSETS),
+      activeConfig: {
+        llmModel: env.LLM_MODEL?.trim() || 'b2-reader-combo',
+        ttsModel: env.TTS_MODEL?.trim() || 'gemini-3.8-flash-tts',
+        ttsVoiceName: env.TTS_VOICE_NAME?.trim() || 'Leda',
+        sttModel: env.STT_MODEL?.trim() || 'gemini-3.5-flash-lite',
+      },
       knowledgeChunks,
       itemsCount,
     }),
