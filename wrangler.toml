@@ -1,6 +1,12 @@
 name = "persian-3d-ai-presenter"
+main = "worker.ts"
 compatibility_date = "2026-01-01"
-pages_build_output_dir = "dist"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
 
 [vars]
 LLM_BASE_URL = "http://16.192.220.89:20128/v1"

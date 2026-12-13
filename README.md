@@ -2,13 +2,13 @@
 
 سامانه تعاملی مجری سه‌بعدی فارسی (**لونا / Luna**) با رابط شیشه‌ای فضایی (Spatial Obsidian & Liquid Glass)، همگام‌سازی زنده لب با مدل‌های VRM، پایگاه دانش خودکار در گیت‌هاب و آماده استقرار مستقیم روی **Cloudflare Pages**.
 
-## استقرار روی Cloudflare Pages
+## استقرار روی Cloudflare (Workers & Pages)
 
-1. مخزن گیت‌هاب خود را در پنل **Cloudflare Pages** متصل کنید.
-2. تنظیمات ساخت (Build Settings) را به شکل زیر وارد کنید:
-   - **Build command:** `npm run build`
-   - **Build output directory:** `dist`
-3. در بخش **Settings > Environment Variables** متغیرهای زیر را ثبت کنید:
+1. مخزن گیت‌هاب خود را در پنل **Cloudflare Workers & Pages** متصل کنید.
+2. تنظیمات ساخت و استقرار را به شکل زیر بگذارید (مقادیر پیش‌فرض کلادفلر):
+   - **Build command:** `bun run build` یا `npm run build`
+   - **Deploy command:** `npx wrangler deploy`
+3. در بخش **Settings > Variables and Secrets** متغیرهای زیر را ثبت کنید:
    - `GEMINI_API_KEY`: کلید Google AI Studio (برای تولید صدای فارسی `Leda` و تشخیص گفتار `gemini-3.5-flash-lite`)
    - `LLM_BASE_URL`: آدرس سرور مدل زبانی (پیش‌فرض: `http://16.192.220.89:20128/v1`)
    - `LLM_API_KEY`: کلید دسترسی سرور 9Router
