@@ -56,7 +56,7 @@ export function StageActionBar({
 
   return (
     <aside
-      aria-label="پنل هوشمند حرکات و انیمیشن‌های لونا"
+      aria-label="پنل هوشمند حرکات و انیمیشن‌های آرتمیس"
       data-testid="stage-action-bar"
       className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[76px] md:left-6 md:translate-x-0 md:top-1/2 md:-translate-y-1/2 z-20 max-w-[96vw]"
     >
@@ -77,7 +77,7 @@ export function StageActionBar({
                 icon={<Compass size={16} strokeWidth={1.7} />}
                 label={
                   isAutonomousMode
-                    ? 'حالت هوشمند فعال — لونا خودش تصمیم می‌گیرد'
+                    ? 'حالت هوشمند فعال — آرتمیس خودش تصمیم می‌گیرد'
                     : 'حالت هوشمند غیرفعال — کنترل دستی'
                 }
                 accent="emerald"

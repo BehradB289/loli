@@ -123,7 +123,7 @@ export function buildGeminiChatModelChain(envModelRaw?: string): string[] {
  */
 export function buildLiveTtsSystemInstruction(directorPrompt: string): string {
   return [
-    'You are a strict verbatim Persian (Farsi) voice actor for an anime presenter named Luna.',
+    'You are a strict verbatim Persian (Farsi) voice actor for an anime presenter named Artemis.',
     `Voice style direction: ${directorPrompt}`,
     'MANDATORY RULES:',
     '1. Read aloud ONLY the exact Persian text after "Read verbatim in Persian:", word-for-word, completely through the very last syllable.',

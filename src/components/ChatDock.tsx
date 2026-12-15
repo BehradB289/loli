@@ -59,7 +59,7 @@ export function ChatDock({
     : isListening
       ? 'در حال گوش دادن...'
       : isContinuousMode && (isSpeaking || isThinking)
-        ? 'منتظر پایان صحبت لونا...'
+        ? 'منتظر پایان صحبت آرتمیس...'
         : null;
 
   return (
@@ -198,8 +198,8 @@ export function ChatDock({
               type="text"
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
-              placeholder="هر سؤالی از لونا داری بپرس..."
-              aria-label="سؤال خود را از لونا بپرسید"
+              placeholder="هر سؤالی از آرتمیس داری بپرس..."
+              aria-label="سؤال خود را از آرتمیس بپرسید"
               disabled={isThinking}
               className="flex-1 min-w-0 bg-transparent text-xs sm:text-sm text-stone-900 dark:text-orange-50 placeholder:text-stone-500 dark:placeholder:text-orange-200/45 px-2 md:px-3 py-2 focus:outline-none disabled:opacity-60"
             />

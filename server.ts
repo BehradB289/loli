@@ -47,7 +47,7 @@ const CHOSEN_SPEED = DEFAULT_TTS_SPEED;
 const DIRECTOR_PROMPT =
   'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
 const BASE_CONTEXT_HINTS =
-  'لونا، کلادفلر، Cloudflare Pages، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
+  'آرتمیس، پژوهش، کلادفلر، Cloudflare Pages، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
 const DEFAULT_ASR_INSTRUCTION =
   'Transcribe the Persian (Farsi) audio accurately and concisely for a real-time voice conversation. Use standard Persian letters (ی and ک) and natural spacing. Return only the spoken text immediately with zero commentary.';
 
@@ -515,7 +515,7 @@ async function createServer() {
 
     const basePersona =
       character.systemPrompt ||
-      'تو «لونا» هستی؛ مجری و راهنمای هوشمند سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
+      'تو «آرتمیس» هستی؛ همراه هوشمند پژوهش و دانش سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
 
     const directorPrompt =
       process.env.TTS_DIRECTOR_PROMPT?.trim() ||

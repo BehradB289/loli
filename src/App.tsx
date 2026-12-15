@@ -28,9 +28,9 @@ import { LiquidGlassPanel } from './components/ui/LiquidGlassPanel';
 const AUTUMN_ACCENT = '#f97316';
 
 const DEFAULT_CHARACTER: CharacterConfig = {
-  characterName: 'Luna',
-  displayNameFa: 'لونا',
-  subtitle: 'مجری و راهنمای هوشمند سه‌بعدی',
+  characterName: 'Artemis',
+  displayNameFa: 'آرتمیس',
+  subtitle: 'همراه هوشمند پژوهش و دانش',
   presetId: 'gemini-kawaii-light',
   ttsEngine: 'gemini',
   voiceName: 'Leda',
@@ -47,8 +47,8 @@ const DEFAULT_CHARACTER: CharacterConfig = {
     airDb: 2.5,
   },
   greeting:
-    'سلام! خیلی خوش اومدی. من لونا هستم. هر سؤالی درباره پروژه‌ها و اطلاعات گیت‌هاب داری ازم بپرس تا کمکت کنم.',
-  headTouchLines: ['حواست باشه گوش‌هام خیلی حساسن! چطور می‌تونم کمکت کنم؟'],
+    'سلام! با یاد آیه شریفه «پروردگارا، دانش مرا بیفزا» خیلی خوش اومدی. من آرتمیس هستم، همراه هوشمند پژوهش و دانش؛ هر سؤالی داری بپرس تا با هم بررسیش کنیم.',
+  headTouchLines: ['حواست باشه گوش‌هام خیلی حساسن! در چه پژوهشی می‌تونم کمکت کنم؟'],
   fallbackReply: 'الان ارتباطم با سرور اطلاعات قطع شد. لطفاً چند لحظه دیگه دوباره امتحان کن.',
   noKnowledgeReply:
     'توی اطلاعات فعلی پایگاه دانش گیت‌هاب مورد دقیقی درباره این سؤال ثبت نشده. اگر دوست داری سؤال دیگه‌ای بپرس تا بررسی کنم.',
@@ -506,19 +506,38 @@ export default function App() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -12, scale: 0.97 }}
               transition={SPATIAL_SPRING}
-              className="w-full max-w-sm"
+              className="w-full max-w-md"
             >
-              <LiquidGlassPanel elevated className="rounded-[28px] p-7 text-center">
-                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl neon-hardware-housing text-orange-600 dark:text-orange-400">
+              <LiquidGlassPanel elevated className="rounded-[28px] p-6 sm:p-7 text-center">
+                <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl neon-hardware-housing text-orange-600 dark:text-orange-400">
                   <AudioLines size={22} strokeWidth={1.75} />
                 </div>
 
-                <h1 className="text-2xl font-bold text-stone-900 dark:text-orange-50 tracking-tight mb-1.5">
+                <h1 className="text-2xl font-bold text-stone-900 dark:text-orange-50 tracking-tight mb-1">
                   {character.displayNameFa}
                 </h1>
-                <p className="text-xs sm:text-sm text-stone-600 dark:text-orange-200/75 leading-relaxed mb-6">
+                <p className="text-xs sm:text-sm text-stone-600 dark:text-orange-200/75 leading-relaxed mb-4">
                   {character.subtitle}
                 </p>
+
+                {/* Quranic Verse & Persian Translation on Seeking Knowledge & Research */}
+                <div
+                  className="mb-5 rounded-2xl bg-orange-50/85 dark:bg-orange-950/35 border border-orange-500/20 dark:border-orange-300/15 px-4 py-3.5 text-center"
+                  data-testid="welcome-verse"
+                >
+                  <p className="text-base sm:text-lg font-semibold text-orange-700 dark:text-orange-300 leading-8 mb-1">
+                    «وَقُل رَّبِّ زِدْنِي عِلْمًا»
+                  </p>
+                  <p className="text-xs sm:text-[13px] font-medium text-stone-800 dark:text-orange-100 leading-6">
+                    «و بگو: پروردگارا، دانش مرا بیفزا.»
+                  </p>
+                  <p className="mt-1 text-[11px] text-orange-700/80 dark:text-orange-300/75">
+                    سوره مبارکه طه، آیه ۱۱۴
+                  </p>
+                  <p className="mt-2.5 pt-2.5 border-t border-orange-500/15 dark:border-orange-300/12 text-xs text-stone-700 dark:text-orange-100/85 leading-6">
+                    سلام! من <span className="font-semibold text-stone-900 dark:text-white">{character.displayNameFa}</span> هستم؛ همراه شما در مسیر پژوهش، جست‌وجوی حقیقت و کشف دانش.
+                  </p>
+                </div>
 
                 <motion.button
                   type="button"
@@ -532,7 +551,7 @@ export default function App() {
                     aria-hidden="true"
                     className="h-2 w-2 rounded-full bg-amber-200 shadow-[0_0_8px_rgba(255,255,255,0.85)]"
                   />
-                  <span>شروع گفتگو با لونا</span>
+                  <span>شروع گفتگو با {character.displayNameFa}</span>
                 </motion.button>
               </LiquidGlassPanel>
             </motion.div>

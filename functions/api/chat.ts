@@ -446,7 +446,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const basePersona =
     character.systemPrompt ||
-    'تو «لونا» هستی؛ مجری و راهنمای هوشمند سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
+    'تو «آرتمیس» هستی؛ همراه هوشمند پژوهش و دانش سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
 
   const directorPrompt =
     context.env.TTS_DIRECTOR_PROMPT?.trim() ||
