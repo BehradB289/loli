@@ -420,12 +420,20 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const sources = Array.from(new Set(retrieved.map((c) => c.source)));
 
-  const showcaseSummary = items
-    .map(
-      (item, idx) =>
-        `${idx + 1}. ${item.title}: ${item.summary} (نکات کلیدی: ${item.highlights.join('، ')})`,
-    )
-    .join('\n');
+  const showcaseBlock =
+    items.length > 0
+      ? [
+          '',
+          'موارد ثبت‌شده:',
+          items
+            .map(
+              (item, idx) =>
+                `${idx + 1}. ${item.title}: ${item.summary} (نکات کلیدی: ${item.highlights.join('، ')})`,
+            )
+            .join('\n'),
+          activeItem ? `\nموضوع فعال: ${activeItem.title}` : '',
+        ].join('\n')
+      : '';
 
   const referenceBlock =
     retrieved.length > 0
@@ -434,7 +442,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const noKnowledgeFallback =
     character.noKnowledgeReply ||
-    'توی اطلاعات فعلی من مورد دقیقی درباره این سؤال ثبت نشده، اما می‌تونم بخش‌های ویترین رو کامل برات توضیح بدم.';
+    'توی اطلاعات فعلی پایگاه دانش من مورد دقیقی درباره این سؤال ثبت نشده است.';
 
   const basePersona =
     character.systemPrompt ||
@@ -449,35 +457,31 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     basePersona,
     '',
     `Voice style direction: ${directorPrompt}`,
-    '',
-    'آیتم‌ها و پروژه‌های فعلی ویترین:',
-    showcaseSummary || 'موردی ثبت نشده است.',
-    activeItem ? `\nبخش فعال فعلی در صفحه: ${activeItem.title}` : '',
+    showcaseBlock,
     '',
     '[اطلاعات مرجع از پایگاه دانش گیت‌هاب]',
     referenceBlock,
     '',
-    `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن نه در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] و نه در لیست ویترین بود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
+    `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] نبود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
     '',
     'قوانین گفتار زنده:',
     '- فقط به زبان فارسی محاوره‌ای، گرم، صمیمی و خیلی کوتاه (حداکثر ۲ جمله و کمتر از ۳۵ کلمه) صحبت کن.',
     '- هیچ کلمه انگلیسی اضافه، مارک‌داون، ایموجی یا JSON نگو؛ فقط پاسخ طبیعی و کامل خودت را تا آخرین کلمه بگو.',
-  ].join('\n');
+  ]
+    .filter((line) => line !== undefined)
+    .join('\n');
 
   const textFallbackSystemPrompt = [
     basePersona,
-    '',
-    'آیتم‌ها و پروژه‌های فعلی ویترین:',
-    showcaseSummary || 'موردی ثبت نشده است.',
-    activeItem ? `\nبخش فعال فعلی در صفحه: ${activeItem.title}` : '',
+    showcaseBlock,
     '',
     '[اطلاعات مرجع از پایگاه دانش گیت‌هاب]',
     referenceBlock,
     '',
-    `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن نه در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] و نه در لیست ویترین بود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
+    `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] نبود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
     '',
     'خروجی خود را حتماً فقط به صورت یک آبجکت JSON معتبر برگردان با ساختار دقیق زیر (بدون هیچ متن اضافه‌ای بیرون از JSON):',
-    '{"reply":"پاسخ کوتاه و روان فارسی (حداکثر ۲ تا ۳ جمله، بدون مارک‌داون و ایموجی)","suggestions":["سؤال پیگیری کوتاه اول به فارسی","سؤال پیگیری کوتاه دوم به فارسی"]}',
+    '{"reply":"پاسخ کوتاه و روان فارسی (حداکثر ۲ جمله، بدون مارک‌داون و ایموجی)","suggestions":[]}',
   ].join('\n');
 
   const safeHistory = Array.isArray(body.history)

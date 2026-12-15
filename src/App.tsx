@@ -10,8 +10,8 @@ import type {
   ChatResponseBody,
   ChatTurn,
   PresenterStatus,
-  ShowcaseItem,
 } from './types/presenter';
+import type { ThemeMode } from './lib/autumnAtmosphere';
 import { detectPersianActionIntent } from './lib/autonomousAgent';
 import { SILK_EASE, SPATIAL_SPRING, TACTILE_TAP } from './lib/motion';
 import { useLipSync } from './hooks/useLipSync';
@@ -21,10 +21,11 @@ import { Scene3D } from './components/Scene3D';
 import type { ActionCommand } from './components/AvatarHead';
 import { TopTelemetryBar } from './components/TopTelemetryBar';
 import { StageActionBar } from './components/StageActionBar';
-import { ShowcaseCard } from './components/ShowcaseCard';
 import { CaptionOverlay } from './components/CaptionOverlay';
 import { ChatDock } from './components/ChatDock';
 import { LiquidGlassPanel } from './components/ui/LiquidGlassPanel';
+
+const AUTUMN_ACCENT = '#f97316';
 
 const DEFAULT_CHARACTER: CharacterConfig = {
   characterName: 'Luna',
@@ -46,32 +47,15 @@ const DEFAULT_CHARACTER: CharacterConfig = {
     airDb: 2.5,
   },
   greeting:
-    'سلام! خیلی خوش اومدی. من لونا هستم. روی هر کدوم از بخش‌ها کلیک کن تا برات معرفی کنم، یا هر سؤالی داری ازم بپرس.',
+    'سلام! خیلی خوش اومدی. من لونا هستم. هر سؤالی درباره پروژه‌ها و اطلاعات گیت‌هاب داری ازم بپرس تا کمکت کنم.',
   headTouchLines: ['حواست باشه گوش‌هام خیلی حساسن! چطور می‌تونم کمکت کنم؟'],
   fallbackReply: 'الان ارتباطم با سرور اطلاعات قطع شد. لطفاً چند لحظه دیگه دوباره امتحان کن.',
   noKnowledgeReply:
-    'توی اطلاعات فعلی من مورد دقیقی درباره این سؤال ثبت نشده، اما می‌تونم بخش‌های ویترین رو کامل برات توضیح بدم.',
+    'توی اطلاعات فعلی پایگاه دانش گیت‌هاب مورد دقیقی درباره این سؤال ثبت نشده. اگر دوست داری سؤال دیگه‌ای بپرس تا بررسی کنم.',
   temperature: 0.45,
   maxTokens: 320,
   systemPrompt: '',
 };
-
-const DEFAULT_ITEMS: ShowcaseItem[] = [
-  {
-    id: 'item-1',
-    badge: 'معرفی اول',
-    title: 'هوش مصنوعی ابری پرسرعت',
-    summary: 'پاسخ‌گویی هوشمند در لبه شبکه با امنیت کامل کلیدها و کمترین تأخیر ممکن برای کاربران.',
-    highlights: [
-      'اجرای بدون سرور روی شبکه جهانی کلادفلر',
-      'حفاظت کامل از کلیدهای دسترسی در سمت سرور',
-      'اتصال مستقیم به مدل‌های زبانی پیشرفته',
-    ],
-    accentColor: '#fb7185',
-    cameraYaw: 0.24,
-    autoPrompt: 'این آیتم اول یعنی هوش مصنوعی ابری پرسرعت رو به زبان ساده و جذاب برای بازدیدکننده معرفی کن.',
-  },
-];
 
 function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer | null {
   try {
@@ -89,19 +73,24 @@ function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer | null {
 export default function App() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const chatAbortRef = useRef<AbortController | null>(null);
-  const autoTourActiveRef = useRef(false);
   const headTouchIndexRef = useRef(0);
 
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    if (typeof window === 'undefined') return 'light';
+    try {
+      return window.localStorage.getItem('luna_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
+
   const [character, setCharacter] = useState<CharacterConfig>(DEFAULT_CHARACTER);
-  const [items, setItems] = useState<ShowcaseItem[]>(DEFAULT_ITEMS);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [cameraMode, setCameraMode] = useState<CameraMode>('upper-body');
   const [isMuted, setIsMuted] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [isGreetingBoost, setIsGreetingBoost] = useState(false);
   const [activeGlanceToken, setActiveGlanceToken] = useState(0);
   const [avatarStatus, setAvatarStatus] = useState<AvatarLoadStatus>('probing');
-  const [isAutoTourActive, setIsAutoTourActive] = useState(false);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [history, setHistory] = useState<ChatTurn[]>([]);
   const [actionCommand, setActionCommand] = useState<ActionCommand | null>(null);
@@ -119,41 +108,34 @@ export default function App() {
     }
     return true;
   });
+
   const [agentLiveStatus, setAgentLiveStatus] = useState<AgentLiveStatus>({
     mode: 'explore',
     activeAction: null,
     labelFa: 'نگاه به شما',
     isAutonomousDecision: false,
   });
-  const [isShowcaseOpen, setIsShowcaseOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
+
+  // Sync Tailwind v4 .dark class on <html> and persist user choice (Light is primary default)
+  useEffect(() => {
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
     try {
-      const saved = window.localStorage.getItem('luna_showcase_open');
-      if (saved === '0') return false;
-      if (saved === '1') return true;
+      window.localStorage.setItem('luna_theme', theme);
     } catch {
-      // Ignore private-mode storage errors
+      // Ignore storage write errors
     }
-    return true;
-  });
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
 
   const handleToggleAutonomous = useCallback(() => {
     setIsAutonomousMode((prev) => {
       const next = !prev;
       try {
         window.localStorage.setItem('luna_auto_mode', next ? '1' : '0');
-      } catch {
-        // Ignore storage write errors
-      }
-      return next;
-    });
-  }, []);
-
-  const handleToggleShowcase = useCallback(() => {
-    setIsShowcaseOpen((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('luna_showcase_open', next ? '1' : '0');
       } catch {
         // Ignore storage write errors
       }
@@ -168,12 +150,10 @@ export default function App() {
     return params.get('autostart') !== '1';
   });
 
-  const activeItem = items[activeIndex] ?? items[0] ?? DEFAULT_ITEMS[0];
-
   const lipSync = useLipSync(isMuted);
   const speech = useSpeechQueue(lipSync, character);
 
-  // Load character & showcase items from /api/content (live GitHub sync if enabled, or bundled static assets)
+  // Load character config from /api/content (live GitHub sync if enabled, or bundled static assets)
   useEffect(() => {
     let active = true;
     async function loadConfigs() {
@@ -182,34 +162,21 @@ export default function App() {
         if (active && contentRes.ok) {
           const data = (await contentRes.json()) as {
             character?: Partial<CharacterConfig>;
-            items?: ShowcaseItem[];
           };
           if (data.character) {
             setCharacter({ ...DEFAULT_CHARACTER, ...data.character });
           }
-          if (Array.isArray(data.items) && data.items.length > 0) {
-            setItems(data.items);
-          }
           return;
         }
       } catch {
-        // Fall through to static JSON files
+        // Fall through to static JSON file
       }
 
       try {
-        const [charRes, itemsRes] = await Promise.all([
-          fetch('/character.json', { cache: 'no-cache' }),
-          fetch('/items.json', { cache: 'no-cache' }),
-        ]);
+        const charRes = await fetch('/character.json', { cache: 'no-cache' });
         if (active && charRes.ok) {
           const parsedChar = (await charRes.json()) as CharacterConfig;
           setCharacter({ ...DEFAULT_CHARACTER, ...parsedChar });
-        }
-        if (active && itemsRes.ok) {
-          const parsedItems = (await itemsRes.json()) as ShowcaseItem[];
-          if (Array.isArray(parsedItems) && parsedItems.length > 0) {
-            setItems(parsedItems);
-          }
         }
       } catch {
         // Retain safe defaults
@@ -241,13 +208,6 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [lipSync]);
 
-  const stopAutoTour = useCallback(() => {
-    if (autoTourActiveRef.current) {
-      autoTourActiveRef.current = false;
-      setIsAutoTourActive(false);
-    }
-  }, []);
-
   const cancelInFlightChat = useCallback(() => {
     if (chatAbortRef.current) {
       try {
@@ -265,13 +225,7 @@ export default function App() {
   }, []);
 
   const sendMessageToLuna = useCallback(
-    async (
-      message: string,
-      options?: {
-        targetItem?: ShowcaseItem;
-        keepAutoTour?: boolean;
-      },
-    ): Promise<boolean> => {
+    async (message: string): Promise<boolean> => {
       const trimmed = message.trim();
       if (!trimmed) return false;
 
@@ -281,14 +235,9 @@ export default function App() {
         setActiveAction(requestedAction);
       }
 
-      if (!options?.keepAutoTour) {
-        stopAutoTour();
-      }
-
       cancelInFlightChat();
       speech.interruptSpeech();
 
-      const itemContext = options?.targetItem ?? activeItem;
       const controller = new AbortController();
       chatAbortRef.current = controller;
       setIsThinking(true);
@@ -301,8 +250,6 @@ export default function App() {
           body: JSON.stringify({
             message: trimmed,
             history: history.slice(-6),
-            activeItemId: itemContext?.id,
-            activeItemTitle: itemContext?.title,
           }),
         });
 
@@ -318,7 +265,7 @@ export default function App() {
         setSuggestions(Array.isArray(data.suggestions) ? data.suggestions.slice(0, 2) : []);
         setIsThinking(false);
 
-        // Unified Gemini Live Brain+Voice path: play inline WAV directly with 0 extra TTS latency
+        // Unified Gemini Live Brain+Voice path: play inline WAV directly with zero extra TTS latency
         if (data.audioBase64) {
           const wavBuffer = decodeBase64ToArrayBuffer(data.audioBase64);
           if (wavBuffer && wavBuffer.byteLength > 44) {
@@ -337,16 +284,15 @@ export default function App() {
         }
       }
     },
-    [activeItem, cancelInFlightChat, character.fallbackReply, history, speech, stopAutoTour],
+    [cancelInFlightChat, character.fallbackReply, history, speech],
   );
 
-  // Voice Input Hook (g35-lite-instant + Web Audio VAD + Anti-Echo Lock)
+  // Voice Input Hook (Web Audio VAD + Anti-Echo Lock)
   const voice = useVoiceInput({
     sttConfig: character.stt,
     isLunaSpeaking: speech.isSpeaking,
     isThinking,
     onInterruptBeforeListen: () => {
-      stopAutoTour();
       cancelInFlightChat();
       speech.interruptSpeech();
     },
@@ -364,74 +310,8 @@ export default function App() {
     void speech.speak(character.greeting);
   }, [character.greeting, lipSync, speech, triggerGreetingBoost]);
 
-  // 2. Showcase Item Navigation & Introduction
-  const handleSelectItemIndex = useCallback(
-    (nextIndex: number) => {
-      stopAutoTour();
-      const bounded = ((nextIndex % items.length) + items.length) % items.length;
-      setActiveIndex(bounded);
-      setActiveGlanceToken((n) => n + 1);
-    },
-    [items.length, stopAutoTour],
-  );
-
-  const handleSelectTopic = useCallback(
-    (item: ShowcaseItem) => {
-      const idx = items.findIndex((i) => i.id === item.id);
-      if (idx >= 0) {
-        handleSelectItemIndex(idx);
-      }
-    },
-    [handleSelectItemIndex, items],
-  );
-
-  const handleIntroduceItem = useCallback(
-    (item: ShowcaseItem) => {
-      stopAutoTour();
-      triggerGreetingBoost(2400);
-      setActiveGlanceToken((n) => n + 1);
-      void sendMessageToLuna(item.autoPrompt, { targetItem: item });
-    },
-    [sendMessageToLuna, stopAutoTour, triggerGreetingBoost],
-  );
-
-  // 3. Guided Auto-Tour Mode (معرفی کامل بخش‌ها)
-  const handleToggleAutoTour = useCallback(async () => {
-    if (autoTourActiveRef.current) {
-      stopAutoTour();
-      cancelInFlightChat();
-      speech.interruptSpeech();
-      return;
-    }
-
-    autoTourActiveRef.current = true;
-    setIsAutoTourActive(true);
-    await lipSync.unlockAudio();
-
-    for (let i = 0; i < items.length; i++) {
-      if (!autoTourActiveRef.current) break;
-      const target = items[i];
-      setActiveIndex(i);
-      setActiveGlanceToken((n) => n + 1);
-      triggerGreetingBoost(2000);
-
-      const completed = await sendMessageToLuna(target.autoPrompt, {
-        targetItem: target,
-        keepAutoTour: true,
-      });
-
-      if (!completed || !autoTourActiveRef.current) break;
-
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 650));
-    }
-
-    autoTourActiveRef.current = false;
-    setIsAutoTourActive(false);
-  }, [cancelInFlightChat, items, lipSync, sendMessageToLuna, speech, stopAutoTour, triggerGreetingBoost]);
-
-  // 4. Interactive Cat-Ear / Head Touch Easter Egg
+  // 2. Interactive Cat-Ear / Head Touch Easter Egg
   const handleHeadTouch = useCallback(() => {
-    stopAutoTour();
     cancelInFlightChat();
     const lines =
       character.headTouchLines && character.headTouchLines.length > 0
@@ -441,7 +321,7 @@ export default function App() {
     headTouchIndexRef.current += 1;
     triggerGreetingBoost(2200);
     void speech.speak(line, { rememberForReplay: false });
-  }, [cancelInFlightChat, character.headTouchLines, speech, stopAutoTour, triggerGreetingBoost]);
+  }, [cancelInFlightChat, character.headTouchLines, speech, triggerGreetingBoost]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
@@ -453,15 +333,13 @@ export default function App() {
 
   const handleReplay = useCallback(() => {
     if (!speech.lastSpokenText) return;
-    stopAutoTour();
     void speech.speak(speech.lastSpokenText);
-  }, [speech, stopAutoTour]);
+  }, [speech]);
 
   const handleStopSpeaking = useCallback(() => {
-    stopAutoTour();
     cancelInFlightChat();
     speech.interruptSpeech();
-  }, [cancelInFlightChat, speech, stopAutoTour]);
+  }, [cancelInFlightChat, speech]);
 
   const handleTriggerAction = useCallback((action: AvatarAction) => {
     setActionCommand((prev) => ({ action, token: (prev?.token ?? 0) + 1 }));
@@ -503,20 +381,20 @@ export default function App() {
       ref={rootRef}
       data-status={presenterStatus}
       data-avatar-status={avatarStatus}
-      style={{ '--item-accent': activeItem.accentColor } as React.CSSProperties}
-      className="relative h-dvh w-screen overflow-hidden select-none bg-[#120e17] text-zinc-100"
+      data-theme={theme}
+      style={{ '--item-accent': AUTUMN_ACCENT } as React.CSSProperties}
+      className="relative h-dvh w-screen overflow-hidden select-none bg-[#fff5eb] dark:bg-[#130a07] text-stone-900 dark:text-orange-50 transition-colors duration-300"
     >
-      {/* Full-Viewport Cozy Twilight 3D Cat-Girl VRM Stage */}
+      {/* Full-Viewport Autumn Orange 3D Stage with Falling Leaves & Soft Drizzle */}
       <Scene3D
         cameraMode={cameraMode}
-        accentColor={activeItem.accentColor}
+        theme={theme}
+        accentColor={AUTUMN_ACCENT}
         activeGlanceToken={activeGlanceToken}
-        activeCameraYaw={activeItem.cameraYaw}
         isGreetingBoost={isGreetingBoost}
         isSpeaking={speech.isSpeaking}
         isThinking={isThinking}
         autonomousMode={isAutonomousMode}
-        isShowcaseOpen={isShowcaseOpen}
         actionCommand={actionCommand}
         sampleLipSync={lipSync.sampleLipSync}
         onHeadTouch={handleHeadTouch}
@@ -524,13 +402,15 @@ export default function App() {
         onLiveStatusChange={setAgentLiveStatus}
       />
 
-      {/* Ambient Warm Twilight Vignette */}
+      {/* Soft Theme-Reactive Autumn Edge Vignette */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 z-[1]"
+        className="pointer-events-none absolute inset-0 z-[1] transition-opacity duration-500"
         style={{
           background:
-            'radial-gradient(circle at 44% 44%, transparent 38%, rgba(12, 8, 16, 0.48) 100%)',
+            theme === 'light'
+              ? 'radial-gradient(circle at 50% 42%, transparent 45%, rgba(234, 88, 12, 0.12) 100%)'
+              : 'radial-gradient(circle at 50% 42%, transparent 38%, rgba(12, 5, 3, 0.56) 100%)',
         }}
       />
 
@@ -542,18 +422,15 @@ export default function App() {
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ duration: 0.28, ease: SILK_EASE }}
-            className={[
-              'pointer-events-none fixed inset-0 z-10 flex items-start pt-36 md:pt-0 md:items-center justify-center md:pb-20 px-4 transition-all duration-300',
-              isShowcaseOpen ? 'md:pr-[380px]' : 'md:pr-0',
-            ].join(' ')}
+            className="pointer-events-none fixed inset-0 z-10 flex items-start pt-36 md:pt-0 md:items-center justify-center md:pb-20 px-4"
             data-testid="avatar-missing-badge"
           >
             <LiquidGlassPanel className="rounded-2xl px-5 py-3.5 max-w-md">
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl neon-hardware-housing text-amber-400">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl neon-hardware-housing text-orange-600 dark:text-orange-400">
                   <Box size={18} strokeWidth={1.65} />
                 </div>
-                <p className="text-xs sm:text-sm text-zinc-200 leading-relaxed">
+                <p className="text-xs sm:text-sm text-stone-800 dark:text-orange-100 leading-relaxed">
                   در انتظار قرار دادن فایل avatar.vrm در پوشه public
                 </p>
               </div>
@@ -562,17 +439,19 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Top Floating Telemetry Bar */}
+      {/* Top Floating Telemetry Bar with Light/Dark Switcher */}
       <TopTelemetryBar
         displayNameFa={character.displayNameFa}
         subtitle={character.subtitle}
         status={presenterStatus}
         cameraMode={cameraMode}
+        theme={theme}
         isMuted={isMuted}
         canReplay={Boolean(speech.lastSpokenText)}
         onToggleCamera={() =>
           setCameraMode((prev) => (prev === 'portrait' ? 'upper-body' : 'portrait'))
         }
+        onToggleTheme={handleToggleTheme}
         onReplay={handleReplay}
         onToggleMute={handleToggleMute}
       />
@@ -586,34 +465,15 @@ export default function App() {
         onTriggerAction={handleTriggerAction}
       />
 
-      {/* Right Floating Refractive Showcase Card (Collapsible) */}
-      <ShowcaseCard
-        item={activeItem}
-        index={activeIndex}
-        total={items.length}
-        isOpen={isShowcaseOpen}
-        isAutoTourActive={isAutoTourActive}
-        isSpeaking={speech.isSpeaking}
-        hasSuggestions={suggestions.length > 0}
-        onToggleOpen={handleToggleShowcase}
-        onPrev={() => handleSelectItemIndex(activeIndex - 1)}
-        onNext={() => handleSelectItemIndex(activeIndex + 1)}
-        onIntroduce={handleIntroduceItem}
-        onToggleAutoTour={() => void handleToggleAutoTour()}
-      />
-
       {/* Synchronized Persian Subtitle Capsule */}
       <CaptionOverlay
         text={speech.currentCaption}
         isSpeaking={speech.isSpeaking}
         hasSuggestions={suggestions.length > 0}
-        isShowcaseOpen={isShowcaseOpen}
       />
 
-      {/* Bottom Spatial Command Dock */}
+      {/* Bottom Spatial Command Dock (Pure GitHub Knowledge Q&A) */}
       <ChatDock
-        items={items}
-        activeItemId={activeItem.id}
         suggestions={suggestions}
         isThinking={isThinking}
         isSpeaking={speech.isSpeaking}
@@ -622,7 +482,6 @@ export default function App() {
         isContinuousMode={voice.isContinuousMode}
         micLevel={voice.micLevel}
         voiceError={voice.voiceError}
-        onSelectTopic={handleSelectTopic}
         onSubmitMessage={(msg) => void sendMessageToLuna(msg)}
         onStopSpeaking={handleStopSpeaking}
         onToggleMic={voice.toggleMic}
@@ -639,7 +498,7 @@ export default function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0, filter: 'blur(8px)' }}
             transition={{ duration: 0.35, ease: SILK_EASE }}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-2xl px-4"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#fff5eb]/55 dark:bg-black/60 backdrop-blur-xl px-4"
             data-testid="welcome-curtain"
           >
             <motion.div
@@ -650,18 +509,14 @@ export default function App() {
               className="w-full max-w-sm"
             >
               <LiquidGlassPanel elevated className="rounded-[28px] p-7 text-center">
-                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl neon-hardware-housing text-amber-400">
-                  <AudioLines
-                    size={22}
-                    strokeWidth={1.7}
-                    className="[filter:drop-shadow(0_0_10px_rgba(245,158,11,0.6))]"
-                  />
+                <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl neon-hardware-housing text-orange-600 dark:text-orange-400">
+                  <AudioLines size={22} strokeWidth={1.75} />
                 </div>
 
-                <h1 className="text-2xl font-bold text-white tracking-tight mb-1.5">
+                <h1 className="text-2xl font-bold text-stone-900 dark:text-orange-50 tracking-tight mb-1.5">
                   {character.displayNameFa}
                 </h1>
-                <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed mb-6">
+                <p className="text-xs sm:text-sm text-stone-600 dark:text-orange-200/75 leading-relaxed mb-6">
                   {character.subtitle}
                 </p>
 
@@ -671,11 +526,11 @@ export default function App() {
                   whileHover={{ scale: 1.02 }}
                   whileTap={{ scale: 0.97 }}
                   transition={TACTILE_TAP}
-                  className="specular-cta w-full flex items-center justify-center gap-2.5 rounded-2xl px-5 py-3.5 text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400/70"
+                  className="specular-cta w-full flex items-center justify-center gap-2.5 rounded-2xl px-5 py-3.5 text-sm font-semibold text-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400/70"
                 >
                   <span
                     aria-hidden="true"
-                    className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_10px_#f59e0b]"
+                    className="h-2 w-2 rounded-full bg-amber-200 shadow-[0_0_8px_rgba(255,255,255,0.85)]"
                   />
                   <span>شروع گفتگو با لونا</span>
                 </motion.button>

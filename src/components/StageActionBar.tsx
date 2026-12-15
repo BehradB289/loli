@@ -26,24 +26,24 @@ interface StageActionBarProps {
 const ACTIONS: ReadonlyArray<{
   id: AvatarAction;
   label: string;
-  accent: 'amber' | 'cyan';
+  accent: 'orange' | 'amber';
   icon: typeof Footprints;
 }> = [
-  { id: 'walk', label: 'قدم زدن روی صحنه', accent: 'amber', icon: Footprints },
-  { id: 'dance', label: 'رقص شاد', accent: 'cyan', icon: Music },
-  { id: 'wave', label: 'سلام و دست تکان دادن', accent: 'amber', icon: Hand },
-  { id: 'spin', label: 'چرخیدن شاد', accent: 'cyan', icon: RefreshCw },
-  { id: 'catpose', label: 'ژست گربه‌ای بامزه', accent: 'amber', icon: Cat },
-  { id: 'jump', label: 'پرش خوشحال', accent: 'cyan', icon: ChevronsUp },
-  { id: 'bow', label: 'تعظیم محترمانه', accent: 'amber', icon: Heart },
-  { id: 'stretch', label: 'کشش و ریلکس', accent: 'cyan', icon: Wind },
+  { id: 'walk', label: 'قدم زدن روی صحنه', accent: 'orange', icon: Footprints },
+  { id: 'dance', label: 'رقص شاد', accent: 'amber', icon: Music },
+  { id: 'wave', label: 'سلام و دست تکان دادن', accent: 'orange', icon: Hand },
+  { id: 'spin', label: 'چرخیدن شاد', accent: 'amber', icon: RefreshCw },
+  { id: 'catpose', label: 'ژست گربه‌ای بامزه', accent: 'orange', icon: Cat },
+  { id: 'jump', label: 'پرش خوشحال', accent: 'amber', icon: ChevronsUp },
+  { id: 'bow', label: 'تعظیم محترمانه', accent: 'orange', icon: Heart },
+  { id: 'stretch', label: 'کشش و ریلکس', accent: 'amber', icon: Wind },
 ];
 
 /**
  * Smart Spatial Autonomous Stage Capsule:
  * - Lets Luna decide on her own where to walk and which expressive animation to perform
  * - Shows Luna's live self-directed state in crisp Persian
- * - Provides 8 tactile micro-neon triggers (2x4 on desktop, compact 1-row pill on mobile)
+ * - Provides 8 tactile triggers harmonized with the autumn orange dual theme
  */
 export function StageActionBar({
   activeAction,
@@ -72,7 +72,7 @@ export function StageActionBar({
         >
           <div className="flex flex-row md:flex-col items-center gap-1.5 md:gap-2">
             {/* Smart Autonomous Decision Engine Toggle */}
-            <div className="flex items-center md:w-full md:justify-between md:gap-2 md:pb-2 md:border-b md:border-white/[0.08]">
+            <div className="flex items-center md:w-full md:justify-between md:gap-2 md:pb-2 md:border-b md:border-orange-950/10 dark:md:border-orange-200/12">
               <NeonIconButton
                 icon={<Compass size={16} strokeWidth={1.7} />}
                 label={
@@ -92,17 +92,17 @@ export function StageActionBar({
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 rounded-full transition-all duration-300 ${
                       isAutonomousMode
-                        ? 'bg-emerald-400 shadow-[0_0_8px_#10b981]'
-                        : 'bg-zinc-500'
+                        ? 'bg-emerald-500 dark:bg-emerald-400 shadow-[0_0_8px_rgba(16,185,129,0.65)]'
+                        : 'bg-stone-400 dark:bg-stone-500'
                     }`}
                   />
-                  <span className="text-[11px] font-semibold text-zinc-100 whitespace-nowrap">
+                  <span className="text-[11px] font-semibold text-stone-900 dark:text-orange-50 whitespace-nowrap">
                     {isAutonomousMode ? 'هوشمند' : 'دستی'}
                   </span>
                 </div>
                 <span
                   data-testid="agent-live-label"
-                  className="text-[10px] text-zinc-400 truncate max-w-[68px]"
+                  className="text-[10px] text-stone-600 dark:text-orange-200/70 truncate max-w-[68px]"
                 >
                   {liveStatus.labelFa}
                 </span>
@@ -112,7 +112,7 @@ export function StageActionBar({
             {/* Subtle vertical hairline divider on mobile */}
             <span
               aria-hidden="true"
-              className="block md:hidden h-5 w-px bg-white/[0.1] shrink-0"
+              className="block md:hidden h-5 w-px bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
             />
 
             {/* 8 Expressive Full-Body Animations Grid */}

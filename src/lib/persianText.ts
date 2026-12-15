@@ -362,7 +362,7 @@ export function buildFallbackSuggestions(items: ShowcaseItem[], activeItemId?: s
   const others = items.filter((item) => item.id !== activeItemId);
   const picks = others.length >= 2 ? others.slice(0, 2) : items.slice(0, 2);
   if (picks.length === 0) {
-    return ['چطور می‌تونم فایل‌های جدید به پایگاه دانش اضافه کنم؟', 'نحوه همگام‌سازی صدای لونا چطوری کار می‌کنه؟'];
+    return [];
   }
   return picks.map((item) => `درباره «${item.title}» بیشتر توضیح بده`);
 }
