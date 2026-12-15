@@ -75,36 +75,49 @@ export function TopTelemetryBar({
     >
       <LiquidGlassPanel
         elevated
-        className="pointer-events-auto rounded-full px-3.5 py-1.5 md:px-4 md:py-2 max-w-full"
+        className="pointer-events-auto rounded-full px-3 py-1.5 sm:px-3.5 md:px-4 md:py-2 w-full sm:w-auto max-w-[440px] sm:max-w-full"
       >
-        <div className="flex items-center gap-2.5 md:gap-4">
-          {/* Identity + Status Indicator */}
-          <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center justify-between sm:justify-start gap-2 sm:gap-3 md:gap-4">
+          {/* Identity + Status Indicator (stacked cleanly on mobile so name & status never overlap) */}
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <span
               aria-hidden="true"
               className={`h-2 w-2 shrink-0 rounded-full transition-colors duration-300 ${statusInfo.dotClass}`}
             />
-            <span className="text-sm md:text-[15px] font-bold tracking-tight text-stone-900 dark:text-orange-50 whitespace-nowrap shrink-0">
-              {displayNameFa}
-            </span>
+            <div className="flex flex-col sm:flex-row sm:items-center min-w-0 leading-tight sm:gap-2.5">
+              <span
+                data-testid="presenter-name"
+                className="text-[13px] sm:text-sm md:text-[15px] font-bold tracking-tight text-stone-900 dark:text-orange-50 whitespace-nowrap shrink-0"
+              >
+                {displayNameFa}
+              </span>
 
-            <span
-              aria-hidden="true"
-              className="hidden sm:block w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
-            />
-            <span className="hidden sm:block text-xs text-stone-600 dark:text-orange-200/70 whitespace-nowrap truncate max-w-[190px]">
-              {subtitle}
-            </span>
+              {/* Mobile-only compact status line stacked beneath name */}
+              <span
+                className={`sm:hidden text-[10px] font-medium whitespace-nowrap truncate mt-0.5 ${statusInfo.textClass}`}
+                aria-hidden="true"
+              >
+                {statusInfo.label}
+              </span>
+
+              <span
+                aria-hidden="true"
+                className="hidden sm:block w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
+              />
+              <span className="hidden sm:block text-xs text-stone-600 dark:text-orange-200/70 whitespace-nowrap truncate max-w-[190px]">
+                {subtitle}
+              </span>
+            </div>
           </div>
 
           <span
             aria-hidden="true"
-            className="w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
+            className="hidden sm:block w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
           />
 
-          {/* Live Dynamic Persian Status */}
+          {/* Desktop/Tablet Live Dynamic Persian Status */}
           <div
-            className="min-w-[96px] md:min-w-[114px] flex items-center justify-center"
+            className="hidden sm:flex min-w-[104px] md:min-w-[114px] items-center justify-center shrink-0"
             aria-live="polite"
             data-testid="presenter-status"
           >
@@ -124,59 +137,63 @@ export function TopTelemetryBar({
 
           <span
             aria-hidden="true"
-            className="w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
+            className="hidden sm:block w-px h-4 bg-orange-950/12 dark:bg-orange-200/15 shrink-0"
           />
 
-          {/* Stage & Theme Controls */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Stage & Theme Controls (compact 32px on mobile, 40px on sm+) */}
+          <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
             <NeonIconButton
               icon={
                 isDark ? (
-                  <Sun size={17} strokeWidth={1.7} />
+                  <Sun size={15} strokeWidth={1.7} className="sm:w-[17px] sm:h-[17px]" />
                 ) : (
-                  <Moon size={17} strokeWidth={1.7} />
+                  <Moon size={15} strokeWidth={1.7} className="sm:w-[17px] sm:h-[17px]" />
                 )
               }
               label={isDark ? 'تغییر به تم روشن' : 'تغییر به تم تاریک'}
               accent="orange"
               active={isDark}
               onClick={onToggleTheme}
+              className="!w-8 !h-8 sm:!w-10 sm:!h-10 !rounded-xl sm:!rounded-[14px]"
             />
 
             <NeonIconButton
               icon={
                 cameraMode === 'portrait' ? (
-                  <Minimize2 size={17} strokeWidth={1.65} />
+                  <Minimize2 size={15} strokeWidth={1.65} className="sm:w-[17px] sm:h-[17px]" />
                 ) : (
-                  <Maximize2 size={17} strokeWidth={1.65} />
+                  <Maximize2 size={15} strokeWidth={1.65} className="sm:w-[17px] sm:h-[17px]" />
                 )
               }
               label={cameraLabel}
               accent="amber"
               active={cameraMode === 'upper-body'}
               onClick={onToggleCamera}
+              className="!w-8 !h-8 sm:!w-10 sm:!h-10 !rounded-xl sm:!rounded-[14px]"
             />
 
             <NeonIconButton
-              icon={<RotateCcw size={17} strokeWidth={1.65} />}
+              icon={<RotateCcw size={15} strokeWidth={1.65} className="sm:w-[17px] sm:h-[17px]" />}
               label="پخش مجدد پاسخ آخر"
               accent="amber"
               disabled={!canReplay}
               onClick={onReplay}
+              className="!w-8 !h-8 sm:!w-10 sm:!h-10 !rounded-xl sm:!rounded-[14px]"
             />
 
             <NeonIconButton
               icon={
                 isMuted ? (
-                  <VolumeX size={17} strokeWidth={1.65} />
+                  <VolumeX size={15} strokeWidth={1.65} className="sm:w-[17px] sm:h-[17px]" />
                 ) : (
-                  <Volume2 size={17} strokeWidth={1.65} />
+                  <Volume2 size={15} strokeWidth={1.65} className="sm:w-[17px] sm:h-[17px]" />
                 )
               }
               label={isMuted ? 'وصل صدا' : 'قطع صدا'}
               accent="orange"
               active={!isMuted}
               onClick={onToggleMute}
+              className="!w-8 !h-8 sm:!w-10 sm:!h-10 !rounded-xl sm:!rounded-[14px]"
             />
           </div>
         </div>
