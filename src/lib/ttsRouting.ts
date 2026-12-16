@@ -27,9 +27,9 @@ export const DEFAULT_TTS_MODEL_CHAIN: ReadonlyArray<TtsCandidate> = [
 ];
 
 export const DEFAULT_GEMINI_TEXT_FALLBACK_MODELS = [
-  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-4-hydrogen',
+  'gemini-3-flash-preview',
 ] as const;
 
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{2,80}$/;

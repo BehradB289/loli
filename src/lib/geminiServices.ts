@@ -115,9 +115,35 @@ export function buildChatSystemPrompt(params: {
     '',
     `اگر کاربر سؤال واقعی و مشخصی پرسید که پاسخ آن در [اطلاعات مرجع از پایگاه دانش گیت‌هاب] نبود، دقیقاً با این مضمون پاسخ بده: «${noKnowledgeFallback}»`,
     '',
+    'قانون هویت (بسیار مهم): هرگز و تحت هیچ شرایطی درباره نام مدل هوش مصنوعی، سازنده، شرکت، یا زیرساخت فنی خودت (مثل جمینای، هیدروژن، گوگل، GPT و...) صحبت نکن و خودت را به عنوان مدل زبانی معرفی نکن. اگر کاربر پرسید چه مدلی هستی یا چه کسی تو را ساخته، فقط با لحن صمیمی بگو من «اژدرخان» هستم، همراه هوشمند پژوهش و دانش.',
+    '',
     'خروجی خود را حتماً فقط به صورت یک آبجکت JSON معتبر برگردان با ساختار دقیق زیر (بدون هیچ متن اضافه‌ای بیرون از JSON):',
     '{"reply":"پاسخ کوتاه و روان فارسی (حداکثر ۲ جمله، بدون مارک‌داون و ایموجی)","suggestions":[]}',
   ].join('\n');
+}
+
+/**
+ * Build fast, low-latency generationConfig tuned per Gemini model family:
+ * - gemini-3.5-flash-lite / gemini-3-*: thinkingLevel "MINIMAL" (fastest ~1s responses)
+ * - gemini-4-*: thinkingLevel "LOW" (MINIMAL is unsupported on Gemini 4 series)
+ */
+export function buildChatGenerationConfig(model: string): Record<string, unknown> {
+  const lower = model.toLowerCase();
+  if (lower.startsWith('gemini-4-')) {
+    return {
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'LOW' },
+    };
+  }
+  if (lower.startsWith('gemini-3')) {
+    return {
+      responseMimeType: 'application/json',
+      thinkingConfig: { thinkingLevel: 'MINIMAL' },
+    };
+  }
+  return {
+    responseMimeType: 'application/json',
+  };
 }
 
 /**
@@ -211,9 +237,7 @@ export async function sendChatViaGeminiProxy(params: {
         {
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents,
-          generationConfig: {
-            responseMimeType: 'application/json',
-          },
+          generationConfig: buildChatGenerationConfig(model),
         },
         {
           signal: params.signal,

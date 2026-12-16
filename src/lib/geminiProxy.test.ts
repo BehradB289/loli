@@ -47,16 +47,16 @@ test('resolvePublicAssetUrl safely resolves across root, relative ./, and GitHub
   assert.equal(resolvePublicAssetUrl('/character.json', '/'), '/character.json');
 });
 
-test('sendChatViaGeminiProxy sends RAG context to exact model chain with x-goog-api-key header', async () => {
-  const calls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+test('sendChatViaGeminiProxy prioritizes fast gemini-3.5-flash-lite (MINIMAL) before gemini-4-hydrogen (LOW) and hides model identity', async () => {
+  const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
 
   const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     calls.push({ url, headers, body });
 
-    if (url.includes('gemini-4-hydrogen')) {
+    if (url.includes('gemini-3.5-flash-lite')) {
       return new Response(JSON.stringify({ error: 'rate limit' }), { status: 429 });
     }
     return new Response(
@@ -99,12 +99,22 @@ test('sendChatViaGeminiProxy sends RAG context to exact model chain with x-goog-
   });
 
   assert.equal(calls.length, 2);
-  assert.ok(calls[0].url.endsWith('/v1beta/models/gemini-4-hydrogen:generateContent'));
-  assert.ok(calls[1].url.endsWith('/v1beta/models/gemini-3.5-flash-lite:generateContent'));
+  assert.ok(calls[0].url.endsWith('/v1beta/models/gemini-3.5-flash-lite:generateContent'));
+  assert.ok(calls[1].url.endsWith('/v1beta/models/gemini-4-hydrogen:generateContent'));
+  assert.deepEqual(calls[0].body.generationConfig, {
+    responseMimeType: 'application/json',
+    thinkingConfig: { thinkingLevel: 'MINIMAL' },
+  });
+  assert.deepEqual(calls[1].body.generationConfig, {
+    responseMimeType: 'application/json',
+    thinkingConfig: { thinkingLevel: 'LOW' },
+  });
+  const sysText = JSON.stringify(calls[0].body.systemInstruction);
+  assert.ok(sysText.includes('قانون هویت'));
   assert.equal(calls[0].headers['x-goog-api-key'], GEMINI_PROXY_API_KEY);
   assert.equal(calls[0].url.includes('?key='), false);
   assert.equal(result.reply, 'اژدرخان همراه پژوهشی شماست.');
-  assert.equal(result.provider, 'gemini-3.5-flash-lite');
+  assert.equal(result.provider, 'gemini-4-hydrogen');
   assert.deepEqual(result.sources, ['guide.md']);
 });
 
