@@ -21,6 +21,7 @@ import {
   stepAutonomousAgent,
   triggerAgentAction,
 } from '../lib/autonomousAgent';
+import { resolvePublicAssetUrl } from '../lib/geminiProxy';
 
 export interface FramingMetrics {
   headY: number;
@@ -91,6 +92,10 @@ async function probeBinaryAvatar(url: string): Promise<boolean> {
     if (!res.ok) return false;
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('text/html')) return false;
+    const contentLength = Number(res.headers.get('content-length'));
+    if (Number.isFinite(contentLength) && contentLength > 0 && contentLength < 64) {
+      return false;
+    }
     return true;
   } catch {
     return false;
@@ -225,7 +230,7 @@ export function AvatarHead({
     }
   }, [actionCommand]);
 
-  // Strictly load /avatar.vrm first, then fallback /avatar.glb (zero procedural placeholder bust)
+  // Strictly load base-aware avatar.vrm first, then fallback avatar.glb (zero procedural placeholder bust)
   useEffect(() => {
     let cancelled = false;
     let activeRoot: THREE.Object3D | null = null;
@@ -233,11 +238,13 @@ export function AvatarHead({
     async function loadAvatar() {
       onStatusChangeRef.current('probing');
 
+      const vrmUrl = resolvePublicAssetUrl('avatar.vrm');
+      const glbUrl = resolvePublicAssetUrl('avatar.glb');
       let avatarUrl: string | null = null;
-      if (await probeBinaryAvatar('/avatar.vrm')) {
-        avatarUrl = '/avatar.vrm';
-      } else if (await probeBinaryAvatar('/avatar.glb')) {
-        avatarUrl = '/avatar.glb';
+      if (await probeBinaryAvatar(vrmUrl)) {
+        avatarUrl = vrmUrl;
+      } else if (await probeBinaryAvatar(glbUrl)) {
+        avatarUrl = glbUrl;
       }
 
       if (cancelled) return;

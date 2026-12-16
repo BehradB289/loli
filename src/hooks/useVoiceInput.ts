@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SttConfig } from '../types/presenter';
 import { normalizePersianText } from '../lib/persianText';
+import { transcribeAudioViaGeminiProxy } from '../lib/geminiServices';
 
 interface UseVoiceInputOptions {
   sttConfig?: SttConfig;
@@ -203,33 +204,18 @@ export function useVoiceInput({
     async (blob: Blob) => {
       setIsTranscribing(true);
       try {
-        const formData = new FormData();
-        formData.append('audio', blob, 'luna-voice.webm');
-        if (sttConfig?.model) formData.append('model', sttConfig.model);
-        if (sttConfig?.asrInstruction) formData.append('asrInstruction', sttConfig.asrInstruction);
-        if (sttConfig?.contextHints) formData.append('contextHints', sttConfig.contextHints);
-        if (typeof sttConfig?.temperature === 'number') {
-          formData.append('temperature', String(sttConfig.temperature));
-        }
-
-        const res = await fetch('/api/stt', {
-          method: 'POST',
-          body: formData,
+        const result = await transcribeAudioViaGeminiProxy({
+          audioBlob: blob,
+          sttConfig,
         });
 
-        const payload = (await res.json().catch(() => ({}))) as {
-          transcript?: string;
-          fallbackToBrowserSTT?: boolean;
-          error?: string;
-        };
-
-        if (!res.ok || payload.fallbackToBrowserSTT) {
+        if (!result.ok || result.fallbackToBrowserSTT) {
           useBrowserFallbackRef.current = true;
           setVoiceError('تبدیل صوتی ابری در دسترس نیست؛ حالت تشخیص مرورگر فعال شد.');
           return;
         }
 
-        const clean = normalizePersianText(payload.transcript || '');
+        const clean = normalizePersianText(result.transcript || '');
         if (clean) {
           onTranscriptRef.current(clean);
         }

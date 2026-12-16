@@ -14,6 +14,8 @@ import type {
 import type { ThemeMode } from './lib/autumnAtmosphere';
 import { detectPersianActionIntent } from './lib/autonomousAgent';
 import { SILK_EASE, SPATIAL_SPRING, TACTILE_TAP } from './lib/motion';
+import { loadStaticPresenterData } from './lib/staticKnowledge';
+import { sendChatViaGeminiProxy } from './lib/geminiServices';
 import { useLipSync } from './hooks/useLipSync';
 import { useSpeechQueue } from './hooks/useSpeechQueue';
 import { useVoiceInput } from './hooks/useVoiceInput';
@@ -78,11 +80,11 @@ export default function App() {
   const headTouchIndexRef = useRef(0);
 
   const [theme, setTheme] = useState<ThemeMode>(() => {
-    if (typeof window === 'undefined') return 'light';
+    if (typeof window === 'undefined') return 'dark';
     try {
-      return window.localStorage.getItem('luna_theme') === 'dark' ? 'dark' : 'light';
+      return window.localStorage.getItem('luna_theme') === 'light' ? 'light' : 'dark';
     } catch {
-      return 'light';
+      return 'dark';
     }
   });
 
@@ -155,30 +157,14 @@ export default function App() {
   const lipSync = useLipSync(isMuted);
   const speech = useSpeechQueue(lipSync, character);
 
-  // Load character config from /api/content (live GitHub sync if enabled, or bundled static assets)
+  // Load static character config & pre-warm knowledge-index.json via base-aware URLs
   useEffect(() => {
     let active = true;
     async function loadConfigs() {
       try {
-        const contentRes = await fetch('/api/content', { cache: 'no-cache' });
-        if (active && contentRes.ok) {
-          const data = (await contentRes.json()) as {
-            character?: Partial<CharacterConfig>;
-          };
-          if (data.character) {
-            setCharacter({ ...DEFAULT_CHARACTER, ...data.character });
-          }
-          return;
-        }
-      } catch {
-        // Fall through to static JSON file
-      }
-
-      try {
-        const charRes = await fetch('/character.json', { cache: 'no-cache' });
-        if (active && charRes.ok) {
-          const parsedChar = (await charRes.json()) as CharacterConfig;
-          setCharacter({ ...DEFAULT_CHARACTER, ...parsedChar });
+        const data = await loadStaticPresenterData();
+        if (active && data.character && Object.keys(data.character).length > 0) {
+          setCharacter({ ...DEFAULT_CHARACTER, ...data.character });
         }
       } catch {
         // Retain safe defaults
@@ -245,17 +231,12 @@ export default function App() {
       setIsThinking(true);
 
       try {
-        const res = await fetch('/api/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        const data: ChatResponseBody = await sendChatViaGeminiProxy({
+          message: trimmed,
+          history: history.slice(-6),
+          character,
           signal: controller.signal,
-          body: JSON.stringify({
-            message: trimmed,
-            history: history.slice(-6),
-          }),
         });
-
-        const data = (await res.json()) as ChatResponseBody;
         if (controller.signal.aborted) return false;
 
         const reply = data.reply || character.fallbackReply;
@@ -267,7 +248,6 @@ export default function App() {
         setSuggestions(Array.isArray(data.suggestions) ? data.suggestions.slice(0, 2) : []);
         setIsThinking(false);
 
-        // Unified Gemini Live Brain+Voice path: play inline WAV directly with zero extra TTS latency
         if (data.audioBase64) {
           const wavBuffer = decodeBase64ToArrayBuffer(data.audioBase64);
           if (wavBuffer && wavBuffer.byteLength > 44) {
@@ -286,7 +266,7 @@ export default function App() {
         }
       }
     },
-    [cancelInFlightChat, character.fallbackReply, history, speech],
+    [cancelInFlightChat, character, history, speech],
   );
 
   // Voice Input Hook (Web Audio VAD + Anti-Echo Lock)

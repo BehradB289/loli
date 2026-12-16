@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioDspConfig, CharacterConfig, ChatAudioDsp } from '../types/presenter';
 import { splitTtsChunks } from '../lib/ttsRouting';
+import { synthesizeSpeechViaGeminiProxy } from '../lib/geminiServices';
 
 interface LipSyncControls {
   unlockAudio: () => Promise<void>;
@@ -89,49 +90,35 @@ export function useSpeechQueue(
         abortControllersRef.current.add(controller);
 
         try {
-          const res = await fetch('/api/tts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+          const result = await synthesizeSpeechViaGeminiProxy({
+            text: sentence,
+            character,
+            voiceName,
+            directorPrompt,
+            speakingRate,
             signal: controller.signal,
-            body: JSON.stringify({
-              text: sentence,
-              voiceName,
-              directorPrompt,
-              speakingRate,
-            }),
           });
 
           if (genId !== generationIdRef.current) {
             return { kind: 'fallback' };
           }
 
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('audio/wav')) {
-            const buffer = await res.arrayBuffer();
-            if (buffer.byteLength > 44) {
-              if (wavCacheRef.current.size >= 40) {
-                const oldestKey = wavCacheRef.current.keys().next().value;
-                if (oldestKey) wavCacheRef.current.delete(oldestKey);
-              }
-              wavCacheRef.current.set(cacheKey, buffer);
-
-              let speedOverride = speakingRate;
-              const dspHeader = res.headers.get('X-Audio-Dsp');
-              if (dspHeader) {
-                try {
-                  const parsed = JSON.parse(dspHeader) as { speed?: number };
-                  if (typeof parsed.speed === 'number' && Number.isFinite(parsed.speed)) {
-                    speedOverride = parsed.speed;
-                  }
-                } catch {
-                  // Keep default
-                }
-              }
-              return { kind: 'wav', buffer, speedOverride };
+          if (result.ok && result.wavBuffer && result.wavBuffer.byteLength > 44) {
+            if (wavCacheRef.current.size >= 40) {
+              const oldestKey = wavCacheRef.current.keys().next().value;
+              if (oldestKey) wavCacheRef.current.delete(oldestKey);
             }
+            wavCacheRef.current.set(cacheKey, result.wavBuffer);
+
+            const speedOverride =
+              typeof result.dsp?.speed === 'number' && Number.isFinite(result.dsp.speed)
+                ? result.dsp.speed
+                : speakingRate;
+
+            return { kind: 'wav', buffer: result.wavBuffer, speedOverride };
           }
 
-          if (attempt === 0 && (res.status >= 500 || res.status === 429)) {
+          if (attempt === 0) {
             await new Promise<void>((r) => window.setTimeout(r, 380));
             continue;
           }
@@ -154,8 +141,7 @@ export function useSpeechQueue(
   );
 
   /**
-   * Play unified WAV audio returned directly from Gemini Live Brain+Voice (/api/chat)
-   * without making a redundant /api/tts request.
+   * Play pre-synthesized WAV audio directly without making a redundant TTS request.
    */
   const speakAudioBuffer = useCallback(
     async (
