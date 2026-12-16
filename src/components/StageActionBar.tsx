@@ -1,9 +1,9 @@
 import { motion } from 'motion/react';
 import {
-  Cat,
   ChevronsUp,
   Compass,
   Footprints,
+  Glasses,
   Hand,
   Heart,
   Music,
@@ -29,11 +29,11 @@ const ACTIONS: ReadonlyArray<{
   accent: 'orange' | 'amber';
   icon: typeof Footprints;
 }> = [
-  { id: 'walk', label: 'قدم زدن روی صحنه', accent: 'orange', icon: Footprints },
+  { id: 'walk', label: 'قدم زدن باوقار', accent: 'orange', icon: Footprints },
   { id: 'dance', label: 'رقص شاد', accent: 'amber', icon: Music },
   { id: 'wave', label: 'سلام و دست تکان دادن', accent: 'orange', icon: Hand },
   { id: 'spin', label: 'چرخیدن شاد', accent: 'amber', icon: RefreshCw },
-  { id: 'catpose', label: 'ژست گربه‌ای بامزه', accent: 'orange', icon: Cat },
+  { id: 'catpose', label: 'ژست باوقار اژدرخان', accent: 'orange', icon: Glasses },
   { id: 'jump', label: 'پرش خوشحال', accent: 'amber', icon: ChevronsUp },
   { id: 'bow', label: 'تعظیم محترمانه', accent: 'orange', icon: Heart },
   { id: 'stretch', label: 'کشش و ریلکس', accent: 'amber', icon: Wind },
@@ -56,7 +56,7 @@ export function StageActionBar({
 
   return (
     <aside
-      aria-label="پنل هوشمند حرکات و انیمیشن‌های آرتمیس"
+      aria-label="پنل هوشمند حرکات و انیمیشن‌های اژدرخان"
       data-testid="stage-action-bar"
       className="pointer-events-none fixed left-1/2 -translate-x-1/2 top-[76px] md:left-6 md:translate-x-0 md:top-1/2 md:-translate-y-1/2 z-20 max-w-[96vw]"
     >
@@ -77,7 +77,7 @@ export function StageActionBar({
                 icon={<Compass size={16} strokeWidth={1.7} />}
                 label={
                   isAutonomousMode
-                    ? 'حالت هوشمند فعال — آرتمیس خودش تصمیم می‌گیرد'
+                    ? 'حالت هوشمند فعال — اژدرخان خودش تصمیم می‌گیرد'
                     : 'حالت هوشمند غیرفعال — کنترل دستی'
                 }
                 accent="emerald"

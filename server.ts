@@ -45,9 +45,9 @@ const DIST_DIR = path.join(__dirname, 'dist');
 const CHOSEN_VOICE = DEFAULT_TTS_VOICE;
 const CHOSEN_SPEED = DEFAULT_TTS_SPEED;
 const DIRECTOR_PROMPT =
-  'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
+  'Speak with a deep, warm, resonant masculine baritone voice in fluent natural Persian, like a charismatic, wise, friendly gentleman scholar. Articulate every Persian syllable clearly through the very last word.';
 const BASE_CONTEXT_HINTS =
-  'آرتمیس، پژوهش، کلادفلر، Cloudflare Pages، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
+  'اژدرخان، اژدر خان، پژوهش، کلادفلر، Cloudflare Pages، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
 const DEFAULT_ASR_INSTRUCTION =
   'Transcribe the Persian (Farsi) audio accurately and concisely for a real-time voice conversation. Use standard Persian letters (ی and ک) and natural spacing. Return only the spoken text immediately with zero commentary.';
 
@@ -515,7 +515,7 @@ async function createServer() {
 
     const basePersona =
       character.systemPrompt ||
-      'تو «آرتمیس» هستی؛ همراه هوشمند پژوهش و دانش سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
+      'تو «اژدرخان» هستی؛ همراه هوشمند پژوهش و دانش با صدای مردانه گرم و باوقار. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
 
     const directorPrompt =
       process.env.TTS_DIRECTOR_PROMPT?.trim() ||
@@ -712,7 +712,7 @@ async function createServer() {
     if (cached) {
       res.setHeader('Content-Type', 'audio/wav');
       res.setHeader('Cache-Control', 'public, max-age=604800');
-      res.setHeader('X-Voice-Preset', 'gemini-kawaii-light');
+      res.setHeader('X-Voice-Preset', 'gemini-gentleman-baritone');
       res.setHeader('X-TTS-Model', cached.model);
       res.setHeader('X-TTS-Transport', cached.transport);
       res.setHeader('X-TTS-Cache', 'HIT');
@@ -781,7 +781,7 @@ async function createServer() {
 
       res.setHeader('Content-Type', 'audio/wav');
       res.setHeader('Cache-Control', 'public, max-age=604800');
-      res.setHeader('X-Voice-Preset', 'gemini-kawaii-light');
+      res.setHeader('X-Voice-Preset', 'gemini-gentleman-baritone');
       res.setHeader('X-TTS-Model', selectedModel);
       res.setHeader('X-TTS-Transport', selectedTransport);
       res.setHeader('X-TTS-Cache', 'MISS');

@@ -70,8 +70,8 @@ export function useSpeechQueue(
 
   const fetchSentenceAudio = useCallback(
     async (sentence: string, genId: number): Promise<TtsFetchResult> => {
-      const voiceName = character?.voiceName || 'Leda';
-      const speakingRate = character?.speakingRate ?? 1.03;
+      const voiceName = character?.voiceName || 'Charon';
+      const speakingRate = character?.speakingRate ?? 1.0;
       const directorPrompt = character?.voiceDirectorPrompt;
       const cacheKey = `${voiceName}:${speakingRate}:${directorPrompt || ''}:${sentence}`;
 

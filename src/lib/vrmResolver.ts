@@ -161,8 +161,74 @@ export function computeSpaciousCameraDistance(
   const safeHeight = Math.max(0.55, Math.min(2.4, modelHeight || 1.45));
   const halfFovRad = ((fovDeg || 32) * Math.PI) / 360;
   const tanHalf = Math.tan(halfFovRad);
-  const fillRatio = mode === 'portrait' ? 0.84 : 0.56;
+  const fillRatio = mode === 'portrait' ? 0.8 : 0.56;
   const visibleHeight = safeHeight / fillRatio;
   const distance = visibleHeight / (2 * tanHalf);
   return Math.max(mode === 'portrait' ? 1.55 : 2.35, Math.min(6.2, distance));
 }
+
+export interface BodyProportionProfile {
+  /** 0 for standard human/anime proportions, smoothly up to 1 for big-headed chibi characters. */
+  chibiFactor: number;
+  /** Safe Z-rotation fold (radians) to relax rest arms naturally beside the torso without clipping. */
+  armRestFoldZ: number;
+  /** Scale multiplier for arm lift angles so stubby arms clear a wide chibi head cleanly. */
+  armLiftScale: number;
+  /** Scale multiplier for forward arm swing. */
+  armForwardScale: number;
+  /** Scale multiplier for elbow flexion on short/stubby forearms. */
+  elbowBendScale: number;
+  /** Scale multiplier for hip/leg stride swing during walking. */
+  legStrideScale: number;
+  /** Scale multiplier for knee flexion on short chibi legs. */
+  kneeBendScale: number;
+  /** Cadence multiplier for walking steps (quicker cute waddle on chibi). */
+  walkCadenceScale: number;
+  /** Gentle side-to-side waddle roll multiplier. */
+  waddleRollScale: number;
+  /** Bow spine pitch multiplier so big chibi heads stay poised and never dip into the floor. */
+  spineBowScale: number;
+}
+
+/**
+ * Automatically detects chibi vs standard humanoid body proportions and bind-pose arm angle (T-pose vs A-pose vs arms-down)
+ * so every skeletal animation adapts cleanly to compact chibi bodies without clipping into torso or head.
+ */
+export function computeBodyProportionProfile(metrics: {
+  modelHeight: number;
+  headY: number;
+  armRestDx?: number;
+  armRestDy?: number;
+}): BodyProportionProfile {
+  const safeHeight = Math.max(0.25, metrics.modelHeight || 1.45);
+  const clampedHeadY = Math.max(0, Math.min(safeHeight, metrics.headY ?? safeHeight * 0.8));
+  const headRatio = Math.max(0.12, Math.min(0.75, (safeHeight - clampedHeadY) / safeHeight));
+
+  // Standard anime/human head takes ~16-22% of total height; chibi heads take ~36-58% of height.
+  const chibiFactor = Math.max(0, Math.min(1, (headRatio - 0.24) / 0.22));
+
+  // Measure how far down the arm ALREADY hangs in rest pose so A-pose / arms-down models never fold into their chest!
+  const absDx = Math.abs(metrics.armRestDx ?? 1);
+  const absDy = Math.abs(metrics.armRestDy ?? 0);
+  const targetDropAngle = 1.14 - chibiFactor * 0.30; // ~65 deg standard, ~48 deg chibi (clears plump vest/torso)
+  let armRestFoldZ = targetDropAngle;
+
+  if (absDx + absDy > 1e-4) {
+    const existingDropAngle = Math.atan2(absDy, absDx); // 0 = horizontal T-pose, ~0.78 = 45deg A-pose, ~1.57 = straight down
+    armRestFoldZ = Math.max(0.04, Math.min(1.14, targetDropAngle - existingDropAngle));
+  }
+
+  return {
+    chibiFactor,
+    armRestFoldZ,
+    armLiftScale: 1 - chibiFactor * 0.34,
+    armForwardScale: 1 - chibiFactor * 0.30,
+    elbowBendScale: 1 - chibiFactor * 0.50,
+    legStrideScale: 1 - chibiFactor * 0.36,
+    kneeBendScale: 1 - chibiFactor * 0.48,
+    walkCadenceScale: 1 + chibiFactor * 0.28,
+    waddleRollScale: 1 + chibiFactor * 0.55,
+    spineBowScale: 1 - chibiFactor * 0.34,
+  };
+}
+

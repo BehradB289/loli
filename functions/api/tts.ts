@@ -42,7 +42,7 @@ interface CfCacheStorage {
 }
 
 const DIRECTOR_PROMPT =
-  'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Articulate Persian vowels cleanly with a gentle airy pitch lift, cheerful innocence, and smooth fluid transitions without sounding artificial or overly exaggerated.';
+  'Speak with a deep, warm, resonant masculine baritone voice in fluent natural Persian, like a charismatic, wise, friendly gentleman scholar. Articulate every Persian syllable clearly through the very last word.';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -539,7 +539,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     const responseHeaders = {
       'Content-Type': 'audio/wav',
       'Cache-Control': 'public, max-age=604800',
-      'X-Voice-Preset': 'gemini-kawaii-light',
+      'X-Voice-Preset': 'gemini-gentleman-baritone',
       'X-TTS-Model': selectedModel,
       'X-TTS-Transport': selectedTransport,
       'X-TTS-Cache': 'MISS',

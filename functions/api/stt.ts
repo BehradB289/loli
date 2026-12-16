@@ -25,7 +25,7 @@ const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const DEFAULT_ASR_INSTRUCTION =
   'Transcribe the Persian (Farsi) audio accurately and concisely for a real-time voice conversation. Use standard Persian letters (ی and ک) and natural spacing. Return only the spoken text immediately with zero commentary.';
 const BASE_CONTEXT_HINTS =
-  'آرتمیس، پژوهش، کلادفلر، Cloudflare، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
+  'اژدرخان، اژدر خان، پژوهش، کلادفلر، Cloudflare، گیت‌هاب، GitHub، جمینای، Gemini، ری‌اکت، React، تایپ‌اسکریپت، TypeScript، وب‌جی‌ال، API';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {

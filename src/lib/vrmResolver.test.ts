@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
   computeAttenuatedHappy,
+  computeBodyProportionProfile,
   computeRelaxedArmSign,
   computeSpaciousCameraDistance,
   computeVrmAxisParity,
@@ -292,12 +293,15 @@ test('new full-body animations (bow, jump, catpose, stretch) articulate anatomic
   assert.ok(jumpAir.leftArmLift > 0.8 && jumpAir.rightArmLift > 0.8, 'Jump should raise both arms');
   assert.ok(jumpAir.eyeContactStrength >= 0.9, 'Jump should hold direct monitor eye contact');
 
-  // Catpose: raises both forearms tucked cute near chest/cheeks with full monitor eye contact
+  // Gentleman scholar pose: raises right hand thoughtfully near mustache/monocle while left arm rests poised at side
   triggerAgentAction(agent, 'catpose', 10.0, 1.4);
   const catMid = stepAutonomousAgent(agent, { ...baseInput, elapsed: 11.5 });
   assert.equal(agent.mode, 'catposing');
-  assert.ok(catMid.leftElbowBend > 0.9 && catMid.rightElbowBend > 0.9, 'Catpose must tuck both neko paws');
-  assert.equal(catMid.eyeContactStrength, 1.0, 'Catpose must lock full eye contact onto monitor');
+  assert.ok(
+    catMid.rightElbowBend > 0.85 && catMid.rightArmLift > 0.55 && catMid.leftElbowBend > 0.3,
+    'Gentleman scholar pose must raise right hand thoughtfully while keeping left arm poised',
+  );
+  assert.equal(catMid.eyeContactStrength, 1.0, 'Gentleman scholar pose must lock full eye contact onto monitor');
 
   // Stretch: reaches both arms high overhead with gentle chest lift
   triggerAgentAction(agent, 'stretch', 16.0, 1.4);
@@ -416,3 +420,80 @@ test('dead-center monitor eye contact has zero leftward drift at center and off-
     `Expected off-center total yaw ~${expectedYaw.toFixed(4)}, got ${totalOffCenterYaw.toFixed(4)}`,
   );
 });
+
+test('computeBodyProportionProfile detects chibi bodies and prevents A-pose / arms-down torso clipping', () => {
+  const tallTpose = computeBodyProportionProfile({
+    modelHeight: 1.55,
+    headY: 1.28,
+    armRestDx: 0.28,
+    armRestDy: 0,
+  });
+  assert.equal(tallTpose.chibiFactor, 0);
+  assert.ok(tallTpose.armRestFoldZ > 1.0, 'T-pose tall avatar should fold arms down ~65 deg');
+
+  const chibiArmsDown = computeBodyProportionProfile({
+    modelHeight: 0.95,
+    headY: 0.45,
+    armRestDx: 0.04,
+    armRestDy: -0.18,
+  });
+  assert.ok(chibiArmsDown.chibiFactor > 0.85, `Expected high chibiFactor, got ${chibiArmsDown.chibiFactor}`);
+  assert.ok(
+    chibiArmsDown.armRestFoldZ < 0.15,
+    `Arms-down chibi model must NOT fold inward into torso (got ${chibiArmsDown.armRestFoldZ})`,
+  );
+  assert.ok(chibiArmsDown.armLiftScale < 0.75, 'Chibi arm lift must scale down to clear giant head');
+  assert.ok(chibiArmsDown.legStrideScale < 0.75, 'Chibi stride must scale down for stubby legs');
+  assert.ok(chibiArmsDown.waddleRollScale > 1.4, 'Chibi walking should include cute gentle waddle');
+});
+
+test('Ajdarkhan chibi gentleman poses scale cleanly and recognize mustache/scholar Persian intents', () => {
+  assert.equal(detectPersianActionIntent('اژدرخان یه ژست باوقار با سبیل بگیر'), 'catpose');
+  assert.equal(detectPersianActionIntent('تک‌عینکت رو نشون بده'), 'catpose');
+
+  const tallAgent = createAutonomousAgentState(77);
+  const chibiAgent = createAutonomousAgentState(77);
+  triggerAgentAction(tallAgent, 'wave', 1.0, 1.5);
+  triggerAgentAction(chibiAgent, 'wave', 1.0, 0.95);
+
+  const tallWave = stepAutonomousAgent(tallAgent, {
+    elapsed: 1.8,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 10,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 1.5,
+    cardYaw: 0,
+    chibiFactor: 0,
+  });
+  const chibiWave = stepAutonomousAgent(chibiAgent, {
+    elapsed: 1.8,
+    dt: 0.016,
+    pointerX: 0,
+    pointerY: 0,
+    pointerAgeSec: 10,
+    isSpeaking: false,
+    isThinking: false,
+    isGlancingAtCard: false,
+    isHeadTouched: false,
+    speechEnergy: 0,
+    modelHeight: 0.95,
+    cardYaw: 0,
+    chibiFactor: 1,
+  });
+
+  assert.ok(
+    chibiWave.rightArmLift < tallWave.rightArmLift,
+    'Chibi wave lift must stay compact so stubby hand clears giant head',
+  );
+  assert.ok(
+    chibiWave.rightElbowBend < tallWave.rightElbowBend,
+    'Chibi elbow bend must stay gentle so short forearm does not twist',
+  );
+});
+

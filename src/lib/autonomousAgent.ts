@@ -73,8 +73,10 @@ export interface AgentContextInput {
   cameraX?: number;
   cameraY?: number;
   cameraZ?: number;
-  /** World Y coordinate of Luna's head for accurate vertical monitor eye-contact pitch. */
+  /** World Y coordinate of head for accurate vertical monitor eye-contact pitch. */
   headBaseY?: number;
+  /** Automatic chibi body proportion factor [0..1] (0 = tall anime/human, 1 = compact chibi body). */
+  chibiFactor?: number;
 }
 
 export interface AgentPoseTargets {
@@ -133,17 +135,17 @@ const EMOTE_DURATIONS: Record<EmoteAction, number> = {
 
 const MODE_LABELS_FA: Record<AgentAttentionMode, string> = {
   explore: 'نگاه به شما',
-  walking: 'قدم زدن روی صحنه',
+  walking: 'قدم زدن باوقار',
   'engage-user': 'ارتباط چشمی',
   'inspect-card': 'نگاه به معرفی',
-  thinking: 'در حال فکر کردن',
+  thinking: 'در حال تفکر',
   speaking: 'در حال گفتگو',
   dancing: 'رقص شاد',
   waving: 'سلام گرم',
   spinning: 'چرخیدن شاد',
   bowing: 'تعظیم محترمانه',
   jumping: 'پرش خوشحال',
-  catposing: 'ژست گربه‌ای',
+  catposing: 'ژست باوقار',
   stretching: 'کشش و ریلکس',
 };
 
@@ -300,14 +302,14 @@ export function triggerAgentAction(
   state.nextDecisionAt = elapsed + EMOTE_DURATIONS[action] + 5.8;
 }
 
-/** Detect natural Persian action requests inside chat messages so Luna reacts physically too. */
+/** Detect natural Persian action requests inside chat messages so Ajdarkhan reacts physically too. */
 export function detectPersianActionIntent(message: string): AvatarAction | null {
   const normalized = message.trim().toLowerCase();
   if (!normalized) return null;
 
   if (/رقص|برقص|دنس|قر بده|بزن برقص/.test(normalized)) return 'dance';
   if (/قدم بزن|راه برو|بگرد|بچرخ تو محیط|بیا جلو|برو کنار/.test(normalized)) return 'walk';
-  if (/ژست گربه|گربه\s?ای|میو|پنجول|پت/.test(normalized)) return 'catpose';
+  if (/سبیل|باوقار|متفکر|تک[\s\u200c]?عینک|ژست گربه|گربه[\s\u200c]?ای|میو|پنجول|پت/.test(normalized)) return 'catpose';
   if (/بپر|پرش|خوشحالی کن|هورا/.test(normalized)) return 'jump';
   if (/تعظیم|احترام|خوشامد/.test(normalized)) return 'bow';
   if (/کشش|ریلکس|نرمش|خستگی/.test(normalized)) return 'stretch';
@@ -345,10 +347,20 @@ export function stepAutonomousAgent(
     cameraY,
     cameraZ = 3.0,
     headBaseY,
+    chibiFactor = 0,
   } = input;
 
   const safeDt = clamp(dt || 0.016, 0.001, 0.05);
   const h = clamp(modelHeight || 1.45, 0.55, 2.2);
+  const chibi = clamp(chibiFactor, 0, 1);
+  const armLiftScale = 1 - chibi * 0.34;
+  const armFwdScale = 1 - chibi * 0.30;
+  const elbowScale = 1 - chibi * 0.50;
+  const legStrideScale = 1 - chibi * 0.36;
+  const kneeScale = 1 - chibi * 0.48;
+  const walkCadenceScale = 1 + chibi * 0.28;
+  const waddleScale = 1 + chibi * 0.55;
+  const bowScale = 1 - chibi * 0.34;
 
   // Direction from Luna's current stage position straight toward the live monitor/camera lens
   const toCamX = cameraX - state.currentX;
@@ -434,13 +446,13 @@ export function stepAutonomousAgent(
     const walkHeading = Math.atan2(postDx, postDz);
     state.currentYaw = lerpAngle(state.currentYaw, walkHeading, 1 - Math.exp(-5.5 * safeDt));
 
-    const speed = 0.36 * h;
+    const speed = (0.36 - chibi * 0.06) * h;
     const stepDist = Math.min(postDist, speed * safeDt);
     state.currentX += (postDx / postDist) * stepDist;
     state.currentZ += (postDz / postDist) * stepDist;
-    state.walkPhase += safeDt * 6.4;
+    state.walkPhase += safeDt * 6.4 * walkCadenceScale;
   } else if (state.walkBlend > 0.01) {
-    state.walkPhase += safeDt * 3.2 * state.walkBlend;
+    state.walkPhase += safeDt * 3.2 * walkCadenceScale * state.walkBlend;
   }
 
   // --- 3. DETERMINE ACTIVE ATTENTION / ACTION MODE ---
@@ -478,23 +490,26 @@ export function stepAutonomousAgent(
   let chestPitchDown = breath * 0.02;
 
   const talkAmp = isSpeaking ? 0.55 + speechEnergy * 0.9 : isThinking ? 0.28 : 0.08;
-  let leftArmLift = Math.max(0, Math.sin(elapsed * 2.1) * 0.16 * talkAmp);
-  let rightArmLift = Math.max(0, Math.sin(elapsed * 2.45 + 1.8) * 0.22 * talkAmp);
-  let leftArmForward = 0.07 + Math.sin(elapsed * 1.6 + 0.6) * 0.08 * talkAmp;
+  let leftArmLift = Math.max(0, Math.sin(elapsed * 2.1) * 0.16 * talkAmp * armLiftScale);
+  let rightArmLift = Math.max(0, Math.sin(elapsed * 2.45 + 1.8) * 0.22 * talkAmp * armLiftScale);
+  let leftArmForward = (0.07 + Math.sin(elapsed * 1.6 + 0.6) * 0.08 * talkAmp) * armFwdScale;
   let rightArmForward =
-    0.08 + (isGlancingAtCard ? 0.16 : 0) + Math.sin(elapsed * 1.9 + 2.1) * 0.11 * talkAmp;
-  let leftElbowBend = 0.2 + (isSpeaking ? 0.26 * speechEnergy : 0) + Math.sin(elapsed * 1.8) * 0.04;
+    (0.08 + (isGlancingAtCard ? 0.16 : 0) + Math.sin(elapsed * 1.9 + 2.1) * 0.11 * talkAmp) *
+    armFwdScale;
+  let leftElbowBend =
+    (0.2 + (isSpeaking ? 0.26 * speechEnergy : 0) + Math.sin(elapsed * 1.8) * 0.04) * elbowScale;
   let rightElbowBend =
-    0.22 +
-    (isThinking ? 0.34 : isSpeaking ? 0.34 * speechEnergy : 0) +
-    Math.cos(elapsed * 2.0) * 0.05;
+    (0.22 +
+      (isThinking ? 0.34 : isSpeaking ? 0.34 * speechEnergy : 0) +
+      Math.cos(elapsed * 2.0) * 0.05) *
+    elbowScale;
   let leftForearmTilt = 0;
   let rightForearmTilt = 0;
 
-  let leftLegForward = weightShift * 0.022;
-  let rightLegForward = -weightShift * 0.022;
-  let leftKneeBend = Math.max(0, -weightShift * 0.035);
-  let rightKneeBend = Math.max(0, weightShift * 0.035);
+  let leftLegForward = weightShift * 0.022 * legStrideScale;
+  let rightLegForward = -weightShift * 0.022 * legStrideScale;
+  let leftKneeBend = Math.max(0, -weightShift * 0.035) * kneeScale;
+  let rightKneeBend = Math.max(0, weightShift * 0.035) * kneeScale;
   let leftFootPitch = 0;
   let rightFootPitch = 0;
 
@@ -509,27 +524,28 @@ export function stepAutonomousAgent(
     desiredYaw = positiveYaw * 0.65;
     headRollRight = 0.065;
   } else if (state.mode === 'thinking') {
-    lookX = 0.26 * Math.sin(elapsed * 0.75);
-    lookY = 0.18 + Math.sin(elapsed * 1.1) * 0.05;
-    eyeContactStrength = 0.48;
+    lookX = 0.22 * Math.sin(elapsed * 0.75);
+    lookY = 0.16 + Math.sin(elapsed * 1.1) * 0.04;
+    eyeContactStrength = 0.55;
     desiredYaw = monitorFacingYaw;
-    headRollRight = 0.095 * Math.cos(elapsed * 0.55);
+    headRollRight = 0.075 * Math.cos(elapsed * 0.55);
   } else if (state.mode === 'speaking') {
-    // High-presence presenter eye contact directly with the viewer on the monitor
-    const talkDrift = Math.sin(elapsed * 0.85) * 0.07;
-    lookX = clamp(pointerAgeSec < 5 ? pointerX * 0.24 + talkDrift : talkDrift, -0.32, 0.32);
+    // Expressive gentleman scholar talking presence + gentle chibi syllable bounce (reads clearly even behind mustache!)
+    const talkDrift = Math.sin(elapsed * 0.85) * 0.06;
+    lookX = clamp(pointerAgeSec < 5 ? pointerX * 0.22 + talkDrift : talkDrift, -0.3, 0.3);
     lookY = clamp(pointerAgeSec < 5 ? pointerY * 0.14 + verticalEyeOffset : verticalEyeOffset, -0.2, 0.22);
     eyeContactStrength = 0.96;
-    desiredYaw = clamp(monitorFacingYaw + lookX * 0.16, -0.42, 0.42);
-    headRollRight = Math.sin(elapsed * 1.85) * 0.055;
-    spinePitchDown += 0.022 * speechEnergy;
+    desiredYaw = clamp(monitorFacingYaw + lookX * 0.14, -0.4, 0.4);
+    headRollRight = Math.sin(elapsed * 1.75) * 0.048;
+    spinePitchDown += 0.024 * speechEnergy * bowScale;
+    rootY += speechEnergy * (0.004 + chibi * 0.012) * h;
   } else if (state.mode === 'engage-user') {
     // Blend pointer tracking with strong center-monitor eye connection
     lookX = clamp(pointerX * 0.58, -0.68, 0.68);
     lookY = clamp(pointerY * 0.34 + verticalEyeOffset, -0.34, 0.36);
     eyeContactStrength = 0.86;
     desiredYaw = clamp(monitorFacingYaw + pointerX * 0.16, -0.42, 0.42);
-    headRollRight = clamp(pointerX * 0.055 + Math.sin(elapsed * 0.7) * 0.025, -0.09, 0.09);
+    headRollRight = clamp(pointerX * 0.05 + Math.sin(elapsed * 0.7) * 0.022, -0.08, 0.08);
   }
 
   // Smoothly turn back toward monitorFacingYaw when not actively walking or spinning
@@ -537,23 +553,23 @@ export function stepAutonomousAgent(
     state.currentYaw = lerpAngle(state.currentYaw, desiredYaw, 1 - Math.exp(-3.8 * safeDt));
   }
 
-  // --- 5. BLEND IN REAL BIPEDAL WALKING GAIT ---
+  // --- 5. BLEND IN REAL BIPEDAL WALKING GAIT (adapts seamlessly to adorable chibi gentleman waddle) ---
   if (state.walkBlend > 0.005) {
     const wb = state.walkBlend;
     const stride = Math.sin(state.walkPhase);
     const liftPhase = Math.cos(state.walkPhase);
 
-    const walkLeftLeg = stride * 0.36;
-    const walkRightLeg = -stride * 0.36;
-    const walkLeftKnee = Math.max(0, -liftPhase) * 0.44 + 0.05;
-    const walkRightKnee = Math.max(0, liftPhase) * 0.44 + 0.05;
+    const walkLeftLeg = stride * 0.36 * legStrideScale;
+    const walkRightLeg = -stride * 0.36 * legStrideScale;
+    const walkLeftKnee = (Math.max(0, -liftPhase) * 0.44 + 0.05) * kneeScale;
+    const walkRightKnee = (Math.max(0, liftPhase) * 0.44 + 0.05) * kneeScale;
     const walkLeftFoot = -walkLeftKnee * 0.35;
     const walkRightFoot = -walkRightKnee * 0.35;
 
-    const walkLeftArmF = -stride * 0.26 + 0.06;
-    const walkRightArmF = stride * 0.26 + 0.06;
-    const walkElbow = 0.28 + Math.abs(stride) * 0.1;
-    const stepBob = Math.abs(Math.sin(state.walkPhase)) * 0.024 * h;
+    const walkLeftArmF = (-stride * 0.26 + 0.06) * armFwdScale;
+    const walkRightArmF = (stride * 0.26 + 0.06) * armFwdScale;
+    const walkElbow = (0.26 + Math.abs(stride) * 0.1) * elbowScale;
+    const stepBob = Math.abs(Math.sin(state.walkPhase)) * (0.024 + chibi * 0.012) * h;
 
     leftLegForward = leftLegForward * (1 - wb) + walkLeftLeg * wb;
     rightLegForward = rightLegForward * (1 - wb) + walkRightLeg * wb;
@@ -564,16 +580,17 @@ export function stepAutonomousAgent(
 
     leftArmForward = leftArmForward * (1 - wb) + walkLeftArmF * wb;
     rightArmForward = rightArmForward * (1 - wb) + walkRightArmF * wb;
-    leftArmLift = leftArmLift * (1 - wb) + 0.08 * wb;
-    rightArmLift = rightArmLift * (1 - wb) + 0.08 * wb;
+    leftArmLift = leftArmLift * (1 - wb) + 0.08 * armLiftScale * wb;
+    rightArmLift = rightArmLift * (1 - wb) + 0.08 * armLiftScale * wb;
     leftElbowBend = leftElbowBend * (1 - wb) + walkElbow * wb;
     rightElbowBend = rightElbowBend * (1 - wb) + walkElbow * wb;
 
     rootY = rootY * (1 - wb) + stepBob * wb;
-    hipsRollRight = hipsRollRight * (1 - wb) + stride * 0.065 * wb;
-    spineYaw = spineYaw * (1 - wb) - stride * 0.09 * wb;
-    spinePitchDown = spinePitchDown * (1 - wb) + 0.045 * wb;
-    headRollRight = headRollRight * (1 - wb) - stride * 0.045 * wb;
+    hipsRollRight = hipsRollRight * (1 - wb) + stride * 0.065 * waddleScale * wb;
+    spineRollRight = spineRollRight * (1 - wb) + stride * 0.045 * chibi * wb;
+    spineYaw = spineYaw * (1 - wb) - stride * 0.08 * wb;
+    spinePitchDown = spinePitchDown * (1 - wb) + 0.04 * bowScale * wb;
+    headRollRight = headRollRight * (1 - wb) - stride * 0.04 * wb;
 
     // While strolling across the sanctuary, glance warmly toward the monitor/viewer like a live host!
     lookX = clamp(toCamX * 0.25, -0.35, 0.35);
@@ -590,56 +607,58 @@ export function stepAutonomousAgent(
     const env = fadeIn * fadeOut;
 
     if (state.activeEmote.kind === 'dance') {
-      const beat = emoteAge * 6.4;
+      // Confident, joyful gentleman chibi groove (rhythmic bounce & alternating cheerful arm pumps)
+      const beat = emoteAge * 6.2;
       const halfBeat = beat * 0.5;
       const bounce = Math.abs(Math.sin(beat));
       const sway = Math.sin(halfBeat);
 
-      rootY = bounce * 0.045 * h * env;
-      hipsRollRight = sway * 0.14 * env;
-      spineRollRight = -sway * 0.11 * env;
-      spineYaw = Math.cos(halfBeat) * 0.16 * env;
-      spinePitchDown = (0.04 + bounce * 0.04) * env;
-      headRollRight = sway * 0.16 * env;
+      rootY = bounce * (0.045 + chibi * 0.014) * h * env;
+      hipsRollRight = sway * 0.09 * waddleScale * env;
+      spineRollRight = -sway * 0.07 * env;
+      spineYaw = Math.cos(halfBeat) * 0.14 * env;
+      spinePitchDown = (0.03 + bounce * 0.035) * bowScale * env;
+      headRollRight = sway * 0.11 * env;
 
-      const kneePulse = (1 - bounce) * 0.24 * env;
-      leftKneeBend = kneePulse + Math.max(0, sway) * 0.18 * env;
-      rightKneeBend = kneePulse + Math.max(0, -sway) * 0.18 * env;
-      leftLegForward = Math.max(0, sway) * 0.22 * env;
-      rightLegForward = Math.max(0, -sway) * 0.22 * env;
+      const kneePulse = (1 - bounce) * 0.22 * kneeScale * env;
+      leftKneeBend = kneePulse + Math.max(0, sway) * 0.16 * kneeScale * env;
+      rightKneeBend = kneePulse + Math.max(0, -sway) * 0.16 * kneeScale * env;
+      leftLegForward = Math.max(0, sway) * 0.2 * legStrideScale * env;
+      rightLegForward = Math.max(0, -sway) * 0.2 * legStrideScale * env;
 
-      leftArmLift = (0.62 + Math.max(0, Math.sin(beat)) * 0.68) * env;
-      rightArmLift = (0.62 + Math.max(0, -Math.sin(beat)) * 0.68) * env;
-      leftArmForward = (0.28 + Math.cos(halfBeat) * 0.18) * env;
-      rightArmForward = (0.28 - Math.cos(halfBeat) * 0.18) * env;
-      leftElbowBend = (0.65 + bounce * 0.22) * env;
-      rightElbowBend = (0.65 + bounce * 0.22) * env;
-      leftForearmTilt = Math.sin(beat) * 0.28 * env;
-      rightForearmTilt = -Math.sin(beat) * 0.28 * env;
+      leftArmLift = (0.55 + Math.max(0, Math.sin(beat)) * 0.58) * armLiftScale * env;
+      rightArmLift = (0.55 + Math.max(0, -Math.sin(beat)) * 0.58) * armLiftScale * env;
+      leftArmForward = (0.26 + Math.cos(halfBeat) * 0.16) * armFwdScale * env;
+      rightArmForward = (0.26 - Math.cos(halfBeat) * 0.16) * armFwdScale * env;
+      leftElbowBend = (0.58 + bounce * 0.2) * elbowScale * env;
+      rightElbowBend = (0.58 + bounce * 0.2) * elbowScale * env;
+      leftForearmTilt = Math.sin(beat) * 0.24 * elbowScale * env;
+      rightForearmTilt = -Math.sin(beat) * 0.24 * elbowScale * env;
 
-      lookX = sway * 0.1;
-      lookY = verticalEyeOffset + 0.04;
+      lookX = sway * 0.09;
+      lookY = verticalEyeOffset + 0.03;
       eyeContactStrength = 0.96;
-      emoteHappyBoost = 0.62 * env;
-      emoteRelaxedBoost = 0.26 * env;
+      emoteHappyBoost = 0.56 * env;
+      emoteRelaxedBoost = 0.24 * env;
     } else if (state.activeEmote.kind === 'wave') {
-      const waveOsc = Math.sin(emoteAge * 8.5);
-      rightArmLift = 1.48 * env;
-      rightArmForward = 0.34 * env;
-      rightElbowBend = 0.72 * env;
-      rightForearmTilt = waveOsc * 0.38 * env;
+      // Warm gentleman greeting wave keeping stubby chibi hand cleanly clear of giant head & monocle
+      const waveOsc = Math.sin(emoteAge * 8.2);
+      rightArmLift = 1.38 * armLiftScale * env;
+      rightArmForward = 0.28 * armFwdScale * env;
+      rightElbowBend = 0.64 * elbowScale * env;
+      rightForearmTilt = waveOsc * 0.34 * elbowScale * env;
 
-      leftArmLift = 0.14 * env;
-      leftArmForward = 0.08 * env;
-      leftElbowBend = 0.32 * env;
+      leftArmLift = 0.12 * armLiftScale * env;
+      leftArmForward = 0.08 * armFwdScale * env;
+      leftElbowBend = 0.26 * elbowScale * env;
 
-      hipsRollRight = -0.07 * env;
-      spineRollRight = 0.06 * env;
-      headRollRight = 0.13 * env + waveOsc * 0.03 * env;
+      hipsRollRight = -0.05 * env;
+      spineRollRight = 0.04 * env;
+      headRollRight = 0.09 * env + waveOsc * 0.025 * env;
       lookX = 0.02;
       lookY = verticalEyeOffset + 0.03;
       eyeContactStrength = 0.98;
-      emoteHappyBoost = 0.58 * env;
+      emoteHappyBoost = 0.52 * env;
       emoteRelaxedBoost = 0.22 * env;
     } else if (state.activeEmote.kind === 'spin') {
       const eased =
@@ -648,147 +667,145 @@ export function stepAutonomousAgent(
           : 1 - Math.pow(-2 * progress + 2, 3) / 2;
       state.currentYaw = state.activeEmote.startYaw + eased * Math.PI * 2;
 
-      leftArmLift = 0.88 * env;
-      rightArmLift = 0.88 * env;
-      leftArmForward = 0.12 * env;
-      rightArmForward = 0.12 * env;
-      leftElbowBend = 0.32 * env;
-      rightElbowBend = 0.32 * env;
+      leftArmLift = 0.86 * armLiftScale * env;
+      rightArmLift = 0.86 * armLiftScale * env;
+      leftArmForward = 0.12 * armFwdScale * env;
+      rightArmForward = 0.12 * armFwdScale * env;
+      leftElbowBend = 0.28 * elbowScale * env;
+      rightElbowBend = 0.28 * elbowScale * env;
       rootY = Math.sin(progress * Math.PI) * 0.048 * h;
-      leftKneeBend = 0.14 * env;
-      rightKneeBend = 0.08 * env;
-      headRollRight = 0.1 * env;
+      leftKneeBend = 0.14 * kneeScale * env;
+      rightKneeBend = 0.08 * kneeScale * env;
+      headRollRight = 0.08 * env;
       eyeContactStrength = progress > 0.7 ? 0.92 : 0.35;
-      emoteHappyBoost = 0.65 * env;
-      emoteRelaxedBoost = 0.24 * env;
+      emoteHappyBoost = 0.58 * env;
+      emoteRelaxedBoost = 0.22 * env;
     } else if (state.activeEmote.kind === 'bow') {
-      // Graceful Japanese/Persian anime presenter bow & warm eye-contact return
+      // Dignified gentleman scholar bow scaled for big chibi head poise
       const bowCurve = Math.sin(progress * Math.PI);
       const bowDepth = bowCurve * bowCurve;
 
-      spinePitchDown = 0.34 * bowDepth;
-      chestPitchDown = 0.24 * bowDepth;
-      headRollRight = 0.03 * env;
+      spinePitchDown = 0.32 * bowScale * bowDepth;
+      chestPitchDown = 0.22 * bowScale * bowDepth;
+      headRollRight = 0.02 * env;
 
-      // Tuck arms politely softly near waist/front during bow
-      leftArmLift = 0.06 * env;
-      rightArmLift = 0.06 * env;
-      leftArmForward = 0.22 * bowDepth;
-      rightArmForward = 0.22 * bowDepth;
-      leftElbowBend = 0.55 * bowDepth + 0.18 * env;
-      rightElbowBend = 0.55 * bowDepth + 0.18 * env;
+      // Tuck one arm politely across front vest while other rests gracefully
+      leftArmLift = 0.08 * armLiftScale * env;
+      rightArmLift = 0.18 * armLiftScale * bowDepth;
+      leftArmForward = 0.14 * armFwdScale * bowDepth;
+      rightArmForward = 0.34 * armFwdScale * bowDepth;
+      leftElbowBend = (0.34 * bowDepth + 0.14 * env) * elbowScale;
+      rightElbowBend = (0.68 * bowDepth + 0.18 * env) * elbowScale;
 
-      leftKneeBend = 0.08 * bowDepth;
-      rightKneeBend = 0.08 * bowDepth;
-      rootY = -0.014 * h * bowDepth;
+      leftKneeBend = 0.08 * kneeScale * bowDepth;
+      rightKneeBend = 0.08 * kneeScale * bowDepth;
+      rootY = -0.012 * h * bowDepth;
 
       lookX = 0;
-      lookY = verticalEyeOffset - 0.12 * bowDepth;
-      eyeContactStrength = 0.95 - bowDepth * 0.45;
-      emoteHappyBoost = 0.42 * env;
-      emoteRelaxedBoost = 0.32 * env;
+      lookY = verticalEyeOffset - 0.1 * bowDepth;
+      eyeContactStrength = 0.95 - bowDepth * 0.42;
+      emoteHappyBoost = 0.38 * env;
+      emoteRelaxedBoost = 0.3 * env;
     } else if (state.activeEmote.kind === 'jump') {
-      // Energetic joyful anime double-hop with knee crouch anticipation & V-arms celebration!
-      const hopPhase = (progress * 2) % 1; // 2 joyful hops
+      // Energetic joyful chibi double-hop with knee crouch anticipation & celebration arms!
+      const hopPhase = (progress * 2) % 1;
       let jumpY = 0;
       let crouch = 0;
       let airLift = 0;
 
       if (hopPhase < 0.22) {
-        // Anticipation squash
         const t = smoothstep(0, 0.22, hopPhase);
         crouch = Math.sin(t * Math.PI * 0.5);
-        jumpY = -0.042 * h * crouch;
+        jumpY = -0.036 * h * crouch;
       } else if (hopPhase < 0.78) {
-        // Parabolic airborne hop arc!
         const t = (hopPhase - 0.22) / 0.56;
         airLift = Math.sin(t * Math.PI);
-        jumpY = airLift * 0.18 * h;
+        jumpY = airLift * 0.17 * h;
       } else {
-        // Soft springy landing absorption
         const t = (hopPhase - 0.78) / 0.22;
         crouch = Math.sin((1 - t) * Math.PI * 0.5) * 0.75;
-        jumpY = -0.032 * h * crouch;
+        jumpY = -0.028 * h * crouch;
       }
 
       rootY = jumpY * env;
-      leftKneeBend = (crouch * 0.48 + airLift * 0.36) * env;
-      rightKneeBend = (crouch * 0.48 + airLift * 0.28) * env;
-      leftLegForward = (crouch * 0.22 + airLift * 0.14) * env;
-      rightLegForward = (crouch * 0.22 - airLift * 0.06) * env;
-      leftFootPitch = -airLift * 0.25 * env;
-      rightFootPitch = -airLift * 0.25 * env;
+      leftKneeBend = (crouch * 0.44 + airLift * 0.32) * kneeScale * env;
+      rightKneeBend = (crouch * 0.44 + airLift * 0.26) * kneeScale * env;
+      leftLegForward = (crouch * 0.2 + airLift * 0.12) * legStrideScale * env;
+      rightLegForward = (crouch * 0.2 - airLift * 0.06) * legStrideScale * env;
+      leftFootPitch = -airLift * 0.22 * kneeScale * env;
+      rightFootPitch = -airLift * 0.22 * kneeScale * env;
 
-      // Cheerful V-celebration arm raise on liftoff
-      leftArmLift = (0.35 + airLift * 1.18) * env;
-      rightArmLift = (0.35 + airLift * 1.18) * env;
-      leftArmForward = (0.18 + airLift * 0.22) * env;
-      rightArmForward = (0.18 + airLift * 0.22) * env;
-      leftElbowBend = (0.42 - airLift * 0.18) * env;
-      rightElbowBend = (0.42 - airLift * 0.18) * env;
+      leftArmLift = (0.3 + airLift * 1.05) * armLiftScale * env;
+      rightArmLift = (0.3 + airLift * 1.05) * armLiftScale * env;
+      leftArmForward = (0.16 + airLift * 0.2) * armFwdScale * env;
+      rightArmForward = (0.16 + airLift * 0.2) * armFwdScale * env;
+      leftElbowBend = (0.36 - airLift * 0.14) * elbowScale * env;
+      rightElbowBend = (0.36 - airLift * 0.14) * elbowScale * env;
 
-      spinePitchDown = (crouch * 0.12 - airLift * 0.08) * env;
-      headRollRight = Math.sin(progress * Math.PI * 4) * 0.09 * env;
+      spinePitchDown = (crouch * 0.1 - airLift * 0.07) * bowScale * env;
+      headRollRight = Math.sin(progress * Math.PI * 4) * 0.07 * env;
       lookX = 0;
       lookY = verticalEyeOffset + 0.04;
       eyeContactStrength = 0.98;
-      emoteHappyBoost = 0.68 * env;
-      emoteRelaxedBoost = 0.24 * env;
+      emoteHappyBoost = 0.62 * env;
+      emoteRelaxedBoost = 0.22 * env;
     } else if (state.activeEmote.kind === 'catpose') {
-      // Adorable signature cat-girl neko-paw pose! Both paws tucked cute near chest/cheeks
-      const pawBob = Math.sin(emoteAge * 5.2);
-      const sway = Math.sin(emoteAge * 2.6);
+      // Signature Ajdarkhan Gentleman Scholar Pose: thoughtful mustache/monocle gesture & proud posture!
+      const nod = Math.sin(emoteAge * 2.8);
+      const sway = Math.sin(emoteAge * 1.8);
 
-      leftArmLift = (0.58 + pawBob * 0.08) * env;
-      rightArmLift = (0.62 - pawBob * 0.08) * env;
-      leftArmForward = (0.64 + pawBob * 0.06) * env;
-      rightArmForward = (0.64 - pawBob * 0.06) * env;
-      leftElbowBend = (1.18 + pawBob * 0.1) * env;
-      rightElbowBend = (1.18 - pawBob * 0.1) * env;
-      leftForearmTilt = (0.28 + pawBob * 0.16) * env;
-      rightForearmTilt = (0.28 - pawBob * 0.16) * env;
+      // Right hand raised thoughtfully toward his mustache/monocle; left hand poised confidently at side
+      rightArmLift = (0.76 + nod * 0.05) * armLiftScale * env;
+      rightArmForward = (0.58 + nod * 0.04) * armFwdScale * env;
+      rightElbowBend = (1.05 + nod * 0.08) * elbowScale * env;
+      rightForearmTilt = (0.24 + nod * 0.08) * elbowScale * env;
 
-      hipsRollRight = sway * 0.11 * env;
-      spineRollRight = -sway * 0.08 * env;
-      spinePitchDown = 0.05 * env;
-      headRollRight = (0.16 + sway * 0.06) * env;
-      leftKneeBend = (0.08 + Math.max(0, sway) * 0.1) * env;
-      rightKneeBend = (0.08 + Math.max(0, -sway) * 0.1) * env;
-      rootY = Math.abs(pawBob) * 0.014 * h * env;
+      leftArmLift = 0.18 * armLiftScale * env;
+      leftArmForward = 0.16 * armFwdScale * env;
+      leftElbowBend = 0.42 * elbowScale * env;
+      leftForearmTilt = 0.06 * elbowScale * env;
+
+      hipsRollRight = sway * 0.05 * env;
+      spineRollRight = -sway * 0.04 * env;
+      spinePitchDown = -0.04 * bowScale * env;
+      chestPitchDown = -0.05 * bowScale * env;
+      headRollRight = (0.09 + sway * 0.04) * env;
+      leftKneeBend = 0.04 * kneeScale * env;
+      rightKneeBend = 0.04 * kneeScale * env;
+      rootY = Math.abs(nod) * 0.008 * h * env;
 
       lookX = 0;
-      lookY = verticalEyeOffset + 0.03;
+      lookY = verticalEyeOffset + 0.02;
       eyeContactStrength = 1.0;
-      emoteHappyBoost = 0.66 * env;
-      emoteRelaxedBoost = 0.3 * env;
+      emoteHappyBoost = 0.54 * env;
+      emoteRelaxedBoost = 0.34 * env;
     } else if (state.activeEmote.kind === 'stretch') {
-      // Cozy graceful overhead stretch & happy relaxed exhale
+      // Comfortable gentleman shoulder-roll & open-arm stretch clearing chibi head cleanly
       const reach = Math.sin(progress * Math.PI);
       const stretchPeak = Math.pow(reach, 0.75);
       const sway = Math.sin(emoteAge * 1.9);
 
-      leftArmLift = 1.56 * stretchPeak * env;
-      rightArmLift = 1.56 * stretchPeak * env;
-      leftArmForward = 0.16 * stretchPeak * env;
-      rightArmForward = 0.16 * stretchPeak * env;
-      leftElbowBend = (0.28 - 0.14 * stretchPeak) * env;
-      rightElbowBend = (0.28 - 0.14 * stretchPeak) * env;
-      leftForearmTilt = -0.14 * stretchPeak * env;
-      rightForearmTilt = -0.14 * stretchPeak * env;
+      leftArmLift = 1.38 * armLiftScale * stretchPeak * env;
+      rightArmLift = 1.38 * armLiftScale * stretchPeak * env;
+      leftArmForward = 0.14 * armFwdScale * stretchPeak * env;
+      rightArmForward = 0.14 * armFwdScale * stretchPeak * env;
+      leftElbowBend = (0.26 - 0.12 * stretchPeak) * elbowScale * env;
+      rightElbowBend = (0.26 - 0.12 * stretchPeak) * elbowScale * env;
+      leftForearmTilt = -0.12 * elbowScale * stretchPeak * env;
+      rightForearmTilt = -0.12 * elbowScale * stretchPeak * env;
 
-      // Gentle chest lift / light upper-back arch
-      spinePitchDown = -0.1 * stretchPeak * env;
-      chestPitchDown = -0.12 * stretchPeak * env;
-      spineRollRight = sway * 0.07 * stretchPeak * env;
-      hipsRollRight = -sway * 0.05 * stretchPeak * env;
-      headRollRight = sway * 0.1 * env;
-      rootY = 0.022 * h * stretchPeak * env;
+      spinePitchDown = -0.09 * bowScale * stretchPeak * env;
+      chestPitchDown = -0.1 * bowScale * stretchPeak * env;
+      spineRollRight = sway * 0.06 * stretchPeak * env;
+      hipsRollRight = -sway * 0.04 * stretchPeak * env;
+      headRollRight = sway * 0.08 * env;
+      rootY = 0.02 * h * stretchPeak * env;
 
-      lookX = sway * 0.08;
-      lookY = verticalEyeOffset + 0.08 * stretchPeak;
+      lookX = sway * 0.07;
+      lookY = verticalEyeOffset + 0.06 * stretchPeak;
       eyeContactStrength = 0.88;
-      emoteHappyBoost = 0.32 * env;
-      emoteRelaxedBoost = 0.42 * env;
+      emoteHappyBoost = 0.3 * env;
+      emoteRelaxedBoost = 0.4 * env;
     }
   }
 

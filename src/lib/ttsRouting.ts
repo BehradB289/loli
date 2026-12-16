@@ -8,8 +8,8 @@ export interface TtsCandidate {
 
 export const DEFAULT_LIVE_CHAT_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
 export const DEFAULT_LIVE_TTS_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
-export const DEFAULT_TTS_VOICE = 'Leda';
-export const DEFAULT_TTS_SPEED = 1.03;
+export const DEFAULT_TTS_VOICE = 'Charon';
+export const DEFAULT_TTS_SPEED = 1.0;
 export const DEFAULT_TRAILING_SILENCE_MS = 350;
 
 export const DEFAULT_LIVE_CHAT_MODELS = [
@@ -123,7 +123,7 @@ export function buildGeminiChatModelChain(envModelRaw?: string): string[] {
  */
 export function buildLiveTtsSystemInstruction(directorPrompt: string): string {
   return [
-    'You are a strict verbatim Persian (Farsi) voice actor for an anime presenter named Artemis.',
+    'You are a strict verbatim Persian (Farsi) male voice actor for a warm, dignified gentleman scholar named Ajdarkhan.',
     `Voice style direction: ${directorPrompt}`,
     'MANDATORY RULES:',
     '1. Read aloud ONLY the exact Persian text after "Read verbatim in Persian:", word-for-word, completely through the very last syllable.',

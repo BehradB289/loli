@@ -8,9 +8,11 @@ import { normalizeVisemeBudget } from '../lib/persianText';
 import {
   RAW_BONE_CANDIDATES,
   computeAttenuatedHappy,
+  computeBodyProportionProfile,
   computeRelaxedArmSign,
   computeVrmAxisParity,
   resolveExpressionBindings,
+  type BodyProportionProfile,
   type ExpressionLookupResult,
   type VrmAxisParity,
 } from '../lib/vrmResolver';
@@ -79,6 +81,8 @@ interface MorphBinding {
 
 const _headWorldPos = new THREE.Vector3();
 const _chestWorldPos = new THREE.Vector3();
+const _upperArmWorldPos = new THREE.Vector3();
+const _lowerArmWorldPos = new THREE.Vector3();
 const _box = new THREE.Box3();
 
 async function probeBinaryAvatar(url: string): Promise<boolean> {
@@ -145,6 +149,9 @@ export function AvatarHead({
   const bonesRef = useRef<ResolvedBones | null>(null);
   const armSignRef = useRef<{ left: number; right: number }>({ left: -1, right: 1 });
   const parityRef = useRef<VrmAxisParity>(computeVrmAxisParity(false));
+  const proportionRef = useRef<BodyProportionProfile>(
+    computeBodyProportionProfile({ modelHeight: 1.45, headY: 1.2 }),
+  );
   const modelHeightRef = useRef(1.45);
   const headBaseYRef = useRef(1.25);
   const lastElapsedRef = useRef(0);
@@ -321,34 +328,7 @@ export function AvatarHead({
         };
         bonesRef.current = bones;
 
-        // Dynamic T-pose elimination with mathematically verified VRM 0.x / 1.0 parity
-        const leftSign = computeRelaxedArmSign(bones.leftLowerArm?.position.x, true);
-        const rightSign = computeRelaxedArmSign(bones.rightLowerArm?.position.x, false);
-        armSignRef.current = { left: leftSign, right: rightSign };
-        const parity = parityRef.current;
-
-        if (bones.leftUpperArm) {
-          bones.leftUpperArm.rotation.z = leftSign * 1.14;
-          bones.leftUpperArm.rotation.x = parity.armForwardSign * 0.08;
-        }
-        if (bones.rightUpperArm) {
-          bones.rightUpperArm.rotation.z = rightSign * 1.14;
-          bones.rightUpperArm.rotation.x = parity.armForwardSign * 0.08;
-        }
-        if (bones.leftLowerArm) {
-          bones.leftLowerArm.rotation.z = leftSign * 0.08;
-          bones.leftLowerArm.rotation.y = parity.elbowForwardLeft * 0.22;
-        }
-        if (bones.rightLowerArm) {
-          bones.rightLowerArm.rotation.z = rightSign * 0.08;
-          bones.rightLowerArm.rotation.y = parity.elbowForwardRight * 0.22;
-        }
-
-        if (vrm?.lookAt && lookAtTargetRef.current) {
-          vrm.lookAt.target = lookAtTargetRef.current;
-        }
-
-        // Ground avatar cleanly on y = 0 and measure real bounding box
+        // Ground avatar cleanly on y = 0 and measure real bounding box + chibi proportions BEFORE folding arms
         root.updateMatrixWorld(true);
         _box.setFromObject(root);
         const minY = Number.isFinite(_box.min.y) ? _box.min.y : 0;
@@ -356,23 +336,70 @@ export function AvatarHead({
         root.updateMatrixWorld(true);
         _box.setFromObject(root);
 
-        const groundedMaxY = Number.isFinite(_box.max.y) ? Math.max(0.6, _box.max.y) : 1.5;
+        const groundedMaxY = Number.isFinite(_box.max.y) ? Math.max(0.55, _box.max.y) : 1.5;
         const headY = bones.head
           ? bones.head.getWorldPosition(_headWorldPos).y
-          : groundedMaxY * 0.78;
+          : groundedMaxY * 0.72;
         const chestY = bones.chest
           ? bones.chest.getWorldPosition(_chestWorldPos).y
-          : groundedMaxY * 0.58;
+          : groundedMaxY * 0.52;
 
-        const earOverhead = Math.max(0.1, groundedMaxY - headY);
+        // Measure actual bind-pose arm slope (T-pose vs A-pose vs already-hanging chibi arms)
+        let armRestDx = 1;
+        let armRestDy = 0;
+        const armEndBone = bones.leftLowerArm ?? bones.leftHand;
+        if (bones.leftUpperArm && armEndBone) {
+          bones.leftUpperArm.getWorldPosition(_upperArmWorldPos);
+          armEndBone.getWorldPosition(_lowerArmWorldPos);
+          armRestDx = _lowerArmWorldPos.x - _upperArmWorldPos.x;
+          armRestDy = _lowerArmWorldPos.y - _upperArmWorldPos.y;
+        }
+
+        const proportion = computeBodyProportionProfile({
+          modelHeight: groundedMaxY,
+          headY,
+          armRestDx,
+          armRestDy,
+        });
+        proportionRef.current = proportion;
+
+        // Dynamic T-pose/A-pose arm relaxation adapted cleanly to chibi or standard rigs
+        const leftSign = computeRelaxedArmSign(bones.leftLowerArm?.position.x, true);
+        const rightSign = computeRelaxedArmSign(bones.rightLowerArm?.position.x, false);
+        armSignRef.current = { left: leftSign, right: rightSign };
+        const parity = parityRef.current;
+        const restFold = proportion.armRestFoldZ;
+
+        if (bones.leftUpperArm) {
+          bones.leftUpperArm.rotation.z = leftSign * restFold;
+          bones.leftUpperArm.rotation.x = parity.armForwardSign * 0.06 * proportion.armForwardScale;
+        }
+        if (bones.rightUpperArm) {
+          bones.rightUpperArm.rotation.z = rightSign * restFold;
+          bones.rightUpperArm.rotation.x = parity.armForwardSign * 0.06 * proportion.armForwardScale;
+        }
+        if (bones.leftLowerArm) {
+          bones.leftLowerArm.rotation.z = leftSign * 0.06 * proportion.elbowBendScale;
+          bones.leftLowerArm.rotation.y = parity.elbowForwardLeft * 0.18 * proportion.elbowBendScale;
+        }
+        if (bones.rightLowerArm) {
+          bones.rightLowerArm.rotation.z = rightSign * 0.06 * proportion.elbowBendScale;
+          bones.rightLowerArm.rotation.y = parity.elbowForwardRight * 0.18 * proportion.elbowBendScale;
+        }
+
+        if (vrm?.lookAt && lookAtTargetRef.current) {
+          vrm.lookAt.target = lookAtTargetRef.current;
+        }
+
+        const headOverhead = Math.max(0.1, groundedMaxY - headY);
         const targetY = (headY + groundedMaxY) * 0.5 - 0.02;
-        const headroomHeight = earOverhead * 1.25;
+        const headroomHeight = headOverhead * (proportion.chibiFactor > 0.4 ? 1.05 : 1.25);
 
         modelHeightRef.current = groundedMaxY;
-        headBaseYRef.current = headY + earOverhead * 0.28;
+        headBaseYRef.current = headY + headOverhead * (proportion.chibiFactor > 0.4 ? 0.44 : 0.28);
 
-        setHeadHitCenter([0, headY + earOverhead * 0.34, 0.02]);
-        setHeadHitRadius(Math.max(0.16, Math.min(0.32, earOverhead * 1.15)));
+        setHeadHitCenter([0, headY + headOverhead * 0.42, 0.04]);
+        setHeadHitRadius(Math.max(0.18, Math.min(0.45, headOverhead * 0.72)));
 
         if (lookAtTargetRef.current) {
           lookAtTargetRef.current.position.set(0, headBaseYRef.current, 2.4);
@@ -390,7 +417,7 @@ export function AvatarHead({
         });
         onStatusChangeRef.current('ready');
       } catch (err) {
-        console.warn('[Luna AvatarHead] Failed to load avatar:', err);
+        console.warn('[Ajdarkhan AvatarHead] Failed to load avatar:', err);
         if (!cancelled) {
           onStatusChangeRef.current('missing');
           setLoadedRoot(null);
@@ -506,6 +533,7 @@ export function AvatarHead({
       cameraY: state.camera.position.y,
       cameraZ: state.camera.position.z,
       headBaseY: headBaseYRef.current,
+      chibiFactor: proportionRef.current.chibiFactor,
     });
 
     const liveKey = `${pose.liveStatus.mode}|${pose.liveStatus.activeAction ?? ''}|${pose.liveStatus.isAutonomousDecision ? '1' : '0'}`;
@@ -695,11 +723,13 @@ export function AvatarHead({
     }
 
     const { left: leftSign, right: rightSign } = armSignRef.current;
+    const armRestFold = proportionRef.current.armRestFoldZ;
+    const forearmRestZ = 0.06 * proportionRef.current.elbowBendScale;
 
     if (bones.leftUpperArm) {
       bones.leftUpperArm.rotation.z = THREE.MathUtils.damp(
         bones.leftUpperArm.rotation.z,
-        leftSign * (1.14 - pose.leftArmLift),
+        leftSign * (armRestFold - pose.leftArmLift),
         7,
         dt,
       );
@@ -714,7 +744,7 @@ export function AvatarHead({
     if (bones.rightUpperArm) {
       bones.rightUpperArm.rotation.z = THREE.MathUtils.damp(
         bones.rightUpperArm.rotation.z,
-        rightSign * (1.14 - pose.rightArmLift),
+        rightSign * (armRestFold - pose.rightArmLift),
         7,
         dt,
       );
@@ -729,7 +759,7 @@ export function AvatarHead({
     if (bones.leftLowerArm) {
       bones.leftLowerArm.rotation.z = THREE.MathUtils.damp(
         bones.leftLowerArm.rotation.z,
-        leftSign * (0.08 + pose.leftForearmTilt),
+        leftSign * (forearmRestZ + pose.leftForearmTilt),
         8,
         dt,
       );
@@ -744,7 +774,7 @@ export function AvatarHead({
     if (bones.rightLowerArm) {
       bones.rightLowerArm.rotation.z = THREE.MathUtils.damp(
         bones.rightLowerArm.rotation.z,
-        rightSign * (0.08 + pose.rightForearmTilt),
+        rightSign * (forearmRestZ + pose.rightForearmTilt),
         8,
         dt,
       );

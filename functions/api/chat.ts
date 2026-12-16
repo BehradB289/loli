@@ -45,7 +45,7 @@ interface CfWebSocket {
 }
 
 const DEFAULT_DIRECTOR_PROMPT =
-  'Speak with a light, youthful, crystal-clear anime protagonist voice in fluent natural Persian. Keep a warm, friendly, bright tone and articulate every Persian syllable cleanly through the very last word.';
+  'Speak with a deep, warm, resonant masculine baritone voice in fluent natural Persian, like a charismatic, wise, friendly gentleman scholar. Articulate every Persian syllable clearly through the very last word.';
 
 function jsonResponse(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -446,7 +446,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
 
   const basePersona =
     character.systemPrompt ||
-    'تو «آرتمیس» هستی؛ همراه هوشمند پژوهش و دانش سه‌بعدی فارسی. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
+    'تو «اژدرخان» هستی؛ همراه هوشمند پژوهش و دانش با صدای مردانه گرم و باوقار. کوتاه، روان، محاوره‌ای و صمیمی پاسخ بده.';
 
   const directorPrompt =
     context.env.TTS_DIRECTOR_PROMPT?.trim() ||
